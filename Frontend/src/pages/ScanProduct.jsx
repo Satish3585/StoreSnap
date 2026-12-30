@@ -48,6 +48,7 @@ export default function ScanProduct({ sync }) {
   const [brand, setBrand] = useState('');
   const [unit, setUnit] = useState('pack');
   const [mfgDate, setMfgDate] = useState('');
+  const [barcode, setBarcode] = useState('');
   const [extractedSummary, setExtractedSummary] = useState([]);
   const [category, setCategory] = useState('Dairy');
   const [price, setPrice] = useState('');
@@ -210,12 +211,15 @@ export default function ScanProduct({ sync }) {
         if (meta.mfgDate) setMfgDate(meta.mfgDate);
         if (meta.expiryDate) setEditableExpiry(meta.expiryDate);
         if (meta.extractedFields.length > 0) {
+          const expiryNote = meta.expiryDate
+            ? ''
+            : ' Expiry date not detected. Please enter it manually.';
           setFeedback(
-            `OCR read text and detected: ${meta.extractedFields.join(', ')}. Review and fill any missing fields manually.`
+            `OCR read text and detected: ${meta.extractedFields.join(', ')}. Review and fill any missing fields manually.${expiryNote}`
           );
         } else {
           setFeedback(
-            'OCR read text, but could not reliably identify product fields. Please enter them manually.'
+            'OCR read text, but could not reliably identify product fields. Expiry date not detected. Please enter it manually.'
           );
         }
       } else {
@@ -280,6 +284,10 @@ export default function ScanProduct({ sync }) {
       productId,
       storeId,
       name: name.trim(),
+      brand: brand.trim(),
+      netQuantity: unit.trim(),
+      mfgDate: mfgDate.trim(),
+      barcode: barcode.trim(),
       category,
       unit: unit.trim() || 'pack',
       price: Number(price),
@@ -486,17 +494,31 @@ export default function ScanProduct({ sync }) {
             </div>
           </div>
 
-          <div className="field">
-            <label className="field-label" htmlFor="scan-mfg">
-              Manufacturing / Packed Date (optional)
-            </label>
-            <input
-              id="scan-mfg"
-              type="text"
-              placeholder="e.g. 01/2026"
-              value={mfgDate}
-              onChange={(e) => setMfgDate(e.target.value)}
-            />
+          <div className="form-row-2">
+            <div className="field">
+              <label className="field-label" htmlFor="scan-mfg">
+                Manufacturing / Packed Date (optional)
+              </label>
+              <input
+                id="scan-mfg"
+                type="text"
+                placeholder="e.g. 01/2026"
+                value={mfgDate}
+                onChange={(e) => setMfgDate(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="scan-barcode">
+                Barcode (optional)
+              </label>
+              <input
+                id="scan-barcode"
+                type="text"
+                placeholder="EAN / UPC barcode"
+                value={barcode}
+                onChange={(e) => setBarcode(e.target.value)}
+              />
+            </div>
           </div>
 
           {extractedSummary.length > 0 && (

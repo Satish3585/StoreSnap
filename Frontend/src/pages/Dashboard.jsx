@@ -8,6 +8,7 @@ import { listProducts, listExpiringProducts } from '../services/productService.j
 import { listOrders, listUdhaar } from '../services/orderService.js';
 import { fetchStoreProfile } from '../services/authService.js';
 import { getRetentionSummary } from '../services/customerService.js';
+import { resolveApiAssetUrl } from '../services/api.js';
 import { getCacheItems, putCacheItems } from '../database/localDatabase.js';
 import { formatINR } from '../utils/formatCurrency.js';
 import { daysUntil, formatDisplayDate } from '../utils/dateUtils.js';
@@ -18,6 +19,7 @@ export default function Dashboard({ sync }) {
   const { t } = useLanguage();
   const [loading, setLoading] = useState(true);
   const [fetchState, setFetchState] = useState('ok'); // 'ok' | 'offline' | 'unreachable'
+  const [bannerImgFailed, setBannerImgFailed] = useState(false);
   const [data, setData] = useState({
     products: [],
     expiring: [],
@@ -220,7 +222,7 @@ export default function Dashboard({ sync }) {
     {
       id: 'storefront',
       label: t('dashboard.stepOpenStorefront'),
-      done: false,
+      done: Boolean(storeProfile?.name && data.products.some((p) => p.isPublished !== false)),
       to: `/shop/${encodeURIComponent(storeId)}`,
     },
   ];
@@ -228,47 +230,113 @@ export default function Dashboard({ sync }) {
   const showUnreachableBanner =
     fetchState === 'unreachable' || Boolean(sync?.syncErrorNotice);
 
+  useEffect(() => {
+    setBannerImgFailed(false);
+  }, [storeProfile?.logoUrl]);
+
   const handleRetryAll = () => {
     loadDashboard();
     if (!isOffline) sync?.syncNow(storeId);
   };
 
+  const uploadedShopPhoto = !bannerImgFailed ? resolveApiAssetUrl(storeProfile?.logoUrl || '') : '';
+  const heroPhotoSrc = uploadedShopPhoto || '/images/default-kirana-hero.jpg';
+  const heroShopName = storeProfile?.name || t('brand.name');
+  const heroShopLocation = storeProfile?.location || '';
+  const heroPhotoAlt = heroShopName
+    ? `${heroShopName} storefront`
+    : 'StoreSnap kirana storefront';
+
   return (
     <div className="page">
-      <div className="hero-wrap">
-        <section className="hero-card">
-          <div className="hero-body">
-            <div className="hero-eyebrow">
-              <span className="hero-eyebrow-dot" aria-hidden="true" />
-              <span className="tabular-nums">{eyebrowText}</span>
-            </div>
-            <h1 className="hero-title">
-              {storeProfile?.name || t('dashboard.heroTitle')}
-            </h1>
-            <p className="hero-copy">{t('dashboard.heroCopy')}</p>
-            <div className="spacer-sm">
-              <span className="record-badge">
-                {t('dashboard.recordCount', { count: totalRecords })}
-                {syncStatusKey ? ` · ${t(syncStatusKey)}` : ''}
+      <section className="hero-wrap hero-unified" aria-label={heroShopName}>
+        <div className="hero-unified-content">
+          <div className="hero-eyebrow-light">
+            <span className="hero-eyebrow-dot" aria-hidden="true" />
+            <span className="tabular-nums">
+              {heroShopName}
+              {heroShopLocation ? ` · ${heroShopLocation}` : ''}
+            </span>
+            {sync?.pendingCount > 0 && (
+              <span className="pill pill-amber tabular-nums">
+                {sync.pendingCount} pending sync
               </span>
-            </div>
+            )}
           </div>
-          <div className="hero-actions">
+
+          <h1 className="hero-title-light">
+            {storeProfile?.name || t('dashboard.heroTitle')}
+          </h1>
+          <p className="hero-copy-light">{t('dashboard.heroCopy')}</p>
+
+          <div className="hero-meta-strip">
+            <span className="hero-meta-pill tabular-nums">
+              {t('dashboard.recordCount', { count: totalRecords })}
+            </span>
+            {syncStatusKey && (
+              <span className="hero-meta-pill">{t(syncStatusKey)}</span>
+            )}
+            {heroShopLocation && (
+              <span className="hero-meta-pill">{heroShopLocation}</span>
+            )}
+          </div>
+
+          <div className="hero-actions spacer-sm">
             <Link to="/add-product" className="btn btn-primary">
               <NavIcon name="plus" size={16} />
               <span>{t('dashboard.ctaAddProduct')}</span>
             </Link>
-            <Link to="/scan" className="btn hero-secondary-btn">
+            <Link to="/scan" className="btn hero-outline-blue-btn">
               <NavIcon name="scan" size={16} />
               <span>{t('dashboard.ctaScan')}</span>
             </Link>
-            <Link to="/scan?mode=voice" className="btn hero-secondary-btn">
+            <Link to="/scan?mode=voice" className="btn hero-outline-blue-btn">
               <NavIcon name="mic" size={16} />
               <span>{t('dashboard.ctaVoiceEntry')}</span>
             </Link>
+            <button
+              type="button"
+              className="btn hero-sync-action-btn tabular-nums"
+              onClick={() => sync?.syncNow(storeId)}
+              disabled={sync?.syncing || isOffline}
+            >
+              <NavIcon name="sync" size={16} />
+              <span>
+                {sync?.syncing
+                  ? t('sync.stateSyncing')
+                  : sync?.pendingCount > 0
+                    ? `${t('dashboard.syncNow')} (${sync.pendingCount})`
+                    : t('dashboard.syncNow')}
+              </span>
+            </button>
           </div>
-        </section>
-      </div>
+        </div>
+
+        <aside className="hero-visual-panel" aria-label={heroPhotoAlt}>
+          <div className="hero-visual-frame">
+            <img
+              src={heroPhotoSrc}
+              alt={heroPhotoAlt}
+              className="hero-visual-img"
+              onError={() => {
+                if (uploadedShopPhoto) setBannerImgFailed(true);
+              }}
+            />
+          </div>
+          <div className="hero-visual-footer">
+            <div className="hero-visual-meta">
+              <span className="hero-visual-name">{heroShopName}</span>
+              <span className="hero-visual-loc">
+                {heroShopLocation || t('brand.tagline')}
+              </span>
+            </div>
+            <Link to="/store" className="btn btn-outline btn-sm">
+              <NavIcon name="edit" size={14} />
+              <span>{uploadedShopPhoto ? 'Change photo' : 'Upload photo'}</span>
+            </Link>
+          </div>
+        </aside>
+      </section>
 
       {sync?.syncNotice && !showUnreachableBanner && (
         <div className="alert alert-success">{t(sync.syncNotice.key, sync.syncNotice.vars)}</div>
@@ -376,7 +444,7 @@ export default function Dashboard({ sync }) {
 
             <Link to="/repeat-customers" className="kpi-card">
               <div className="kpi-label">{t('kpi.repeatBuyersLabel')}</div>
-              <div className="kpi-value tabular-nums">{data.retention?.totalCustomers || 0}</div>
+              <div className="kpi-value tabular-nums">{data.retention?.repeatBuyerCount || 0}</div>
               <div className="kpi-meta tabular-nums">
                 {t('kpi.repeatBuyersMeta', { atRisk: data.retention?.atRiskCount || 0 })}
               </div>

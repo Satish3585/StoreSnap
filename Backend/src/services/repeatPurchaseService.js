@@ -55,7 +55,8 @@ export function scoreLapseRisk(
     const avgOrderValue = custOrders.length ? Math.round(totalSpend / custOrders.length) : 0;
     const roundedAvgInterval = Number(avgIntervalDays.toFixed(1));
     const roundedDaysSince = Number(daysSinceLastOrder.toFixed(1));
-    const isLapseRisk = roundedDaysSince > roundedAvgInterval * riskMultiplier;
+    const isRepeatBuyer = custOrders.length >= 2;
+    const isLapseRisk = custOrders.length > 0 && roundedDaysSince > roundedAvgInterval * riskMultiplier;
     const suggestedOfferAmount = computeSuggestedOfferAmount(avgOrderValue, isLapseRisk);
 
     const itemPhrase = cust.usualItem ? `your usual ${cust.usualItem}` : 'your weekly essentials';
@@ -76,6 +77,7 @@ export function scoreLapseRisk(
       avgIntervalDays: roundedAvgInterval,
       daysSinceLastOrder: roundedDaysSince,
       lastOrderAt: lastOrder ? new Date(lastOrder.orderedAt).toISOString() : null,
+      isRepeatBuyer,
       isLapseRisk,
       suggestedOfferAmount,
       suggestedMessage,
@@ -192,6 +194,7 @@ export function buildRetentionSummary({
 
   return {
     atRiskCount: scored.filter((c) => c.isLapseRisk).length,
+    repeatBuyerCount: scored.filter((c) => c.isRepeatBuyer).length,
     totalCustomers: scored.length,
     riskMultiplier,
     ...attribution,

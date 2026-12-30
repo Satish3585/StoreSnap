@@ -22,6 +22,7 @@ const customerSchema = new mongoose.Schema(
     phone: { type: String, required: true, trim: true },
     usualItem: { type: String, default: '', trim: true },
     notes: { type: String, default: '', trim: true },
+    isArchived: { type: Boolean, default: false },
     nudges: { type: [nudgeSchema], default: [] },
   },
   { timestamps: true }

@@ -525,6 +525,23 @@ test('repeatPurchaseService excludes CANCELLED orders from sales, attribution, a
   const [cust] = scoreLapseRisk([{ customerId: 'c1', name: 'Ravi', phone: '9845000002' }], orders, 1.25, new Date(sentAtMs + 2 * DAY_MS));
   assert.equal(cust.orderCount, 1);
   assert.equal(cust.totalSpend, 200);
+  assert.equal(cust.isRepeatBuyer, false);
+
+  const summary = buildRetentionSummary({
+    customers: [
+      { customerId: 'c_zero', name: 'New User', phone: '9845000003' },
+      { customerId: 'c_repeat', name: 'Loyal Buyer', phone: '9845000004' },
+    ],
+    orders: [
+      { orderId: 'o1', customerId: 'c_repeat', totalAmount: 100, orderStatus: 'COMPLETED', orderedAt: '2026-12-01T00:00:00Z' },
+      { orderId: 'o2', customerId: 'c_repeat', totalAmount: 150, orderStatus: 'COMPLETED', orderedAt: '2026-12-10T00:00:00Z' },
+    ],
+    referenceDate: new Date('2026-12-20T00:00:00Z'),
+  });
+  assert.equal(summary.repeatBuyerCount, 1);
+  const zeroBuyer = summary.customers.find((c) => c.customerId === 'c_zero');
+  assert.equal(zeroBuyer.isRepeatBuyer, false);
+  assert.equal(zeroBuyer.isLapseRisk, false);
 });
 
 test('database helpers validate MONGO_URI, catch placeholders, and redact credentials', () => {

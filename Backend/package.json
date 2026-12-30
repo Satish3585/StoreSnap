@@ -16,6 +16,7 @@
     "express": "^4.19.2",
     "helmet": "^9.0.0",
     "jsonwebtoken": "^9.0.2",
+    "libphonenumber-js": "^1.13.19",
     "mongoose": "^8.5.1",
     "multer": "^2.5.0",
     "redis": "^6.4.0",

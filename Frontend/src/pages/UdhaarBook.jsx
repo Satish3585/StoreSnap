@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import useAuth from '../hooks/useAuth.js';
 import { useOfflineControl } from '../context/OfflineContext.jsx';
 import { useLanguage } from '../context/LanguageContext.jsx';
@@ -48,6 +49,7 @@ export default function UdhaarBook({ sync }) {
   const [fetchState, setFetchState] = useState('ok');
 
   const [newCustomerId, setNewCustomerId] = useState('');
+  const [customerSearch, setCustomerSearch] = useState('');
   const [newAmount, setNewAmount] = useState('');
   const [newNote, setNewNote] = useState('');
   const [showAdd, setShowAdd] = useState(false);
@@ -116,6 +118,16 @@ export default function UdhaarBook({ sync }) {
     });
     return map;
   }, [customers]);
+
+  const selectableCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter(
+      (c) =>
+        String(c.name || '').toLowerCase().includes(q) ||
+        String(c.phone || '').toLowerCase().includes(q)
+    );
+  }, [customers, customerSearch]);
 
   const filtered = useMemo(() => {
     if (filter === 'OPEN') {
@@ -372,22 +384,43 @@ export default function UdhaarBook({ sync }) {
         <form className="card" onSubmit={handleAddEntry}>
           <h2 className="card-title">{t('udhaar.newEntry')}</h2>
           <div className="field spacer-xs">
+            <label className="field-label" htmlFor="udh-cust-search">
+              Search Customer
+            </label>
+            <input
+              id="udh-cust-search"
+              type="search"
+              placeholder="Search by name or mobile number"
+              value={customerSearch}
+              onChange={(e) => setCustomerSearch(e.target.value)}
+            />
+          </div>
+          <div className="field spacer-xs">
             <label className="field-label" htmlFor="udh-cust">
               {t('udhaar.customer')}
             </label>
-            <select
-              id="udh-cust"
-              value={newCustomerId}
-              onChange={(e) => setNewCustomerId(e.target.value)}
-              required
-            >
-              <option value="">{t('udhaar.customer')}</option>
-              {customers.map((c) => (
-                <option key={c.customerId} value={c.customerId}>
-                  {c.name} ({c.phone})
-                </option>
-              ))}
-            </select>
+            {customers.length === 0 ? (
+              <div className="alert alert-info alert-with-action">
+                <span>No customers found for this store yet.</span>
+                <Link to="/repeat-customers" className="btn btn-primary btn-sm">
+                  Add Customer
+                </Link>
+              </div>
+            ) : (
+              <select
+                id="udh-cust"
+                value={newCustomerId}
+                onChange={(e) => setNewCustomerId(e.target.value)}
+                required
+              >
+                <option value="">Select customer…</option>
+                {selectableCustomers.map((c) => (
+                  <option key={c.customerId} value={c.customerId}>
+                    {c.name} ({c.phone})
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           <div className="form-row-2">
             <div className="field">

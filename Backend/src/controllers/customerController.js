@@ -5,6 +5,7 @@ import Udhaar from '../models/Udhaar.js';
 import ApiError from '../utils/ApiError.js';
 import { assertValidStoreId } from '../middleware/validateMiddleware.js';
 import { computeUdhaarLedger } from '../services/udhaarService.js';
+import { normalizeIndianMobile } from '../validators/authValidator.js';
 import { env } from '../config/environment.js';
 
 function resolveStoreId(value, req) {
@@ -14,7 +15,7 @@ function resolveStoreId(value, req) {
 export const list = async (req, res, next) => {
   try {
     const storeId = resolveStoreId(req.query.storeId, req);
-    const query = { storeId };
+    const query = { storeId, isArchived: { $ne: true } };
     if (req.query.search && String(req.query.search).trim()) {
       const escaped = String(req.query.search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       query.$or = [
@@ -45,8 +46,10 @@ export const create = async (req, res, next) => {
   try {
     const storeId = resolveStoreId(req.body?.storeId, req);
     const name = String(req.body?.name || '').trim();
-    const phone = String(req.body?.phone || '').trim();
-    const phoneDigits = phone.replace(/\D/g, '');
+    const rawPhone = String(req.body?.phone || '').trim();
+    const phoneDigits = rawPhone.replace(/\D/g, '');
+    const normalizedPhone = normalizeIndianMobile(rawPhone);
+    const phone = normalizedPhone || rawPhone;
 
     if (!name) throw new ApiError(400, 'Customer name is required', 'VALIDATION_ERROR');
     if (phoneDigits.length < 10 || phoneDigits.length > 15) {
@@ -60,6 +63,21 @@ export const create = async (req, res, next) => {
     const existing = await Customer.findOne({ customerId }).lean();
     if (existing && existing.storeId !== storeId) {
       throw new ApiError(409, 'customerId already belongs to another store', 'CROSS_STORE_CONFLICT');
+    }
+
+    if (!existing) {
+      const duplicatePhone = await Customer.findOne({
+        storeId,
+        isArchived: { $ne: true },
+        phone: { $in: [phone, phoneDigits.slice(-10), `+91${phoneDigits.slice(-10)}`] },
+      }).lean();
+      if (duplicatePhone) {
+        throw new ApiError(
+          409,
+          `A customer with this phone number already exists (${duplicatePhone.name})`,
+          'DUPLICATE_CUSTOMER'
+        );
+      }
     }
 
     const doc = await Customer.findOneAndUpdate(
@@ -94,13 +112,14 @@ export const update = async (req, res, next) => {
       updates.name = name;
     }
     if (req.body?.phone !== undefined) {
-      const phone = String(req.body.phone).trim();
-      const digits = phone.replace(/\D/g, '');
+      const rawPhone = String(req.body.phone).trim();
+      const digits = rawPhone.replace(/\D/g, '');
       if (digits.length < 10 || digits.length > 15) {
         throw new ApiError(400, 'A valid phone number (10-15 digits) is required', 'VALIDATION_ERROR');
       }
-      updates.phone = phone;
+      updates.phone = normalizeIndianMobile(rawPhone) || rawPhone;
     }
+    if (req.body?.isArchived !== undefined) updates.isArchived = Boolean(req.body.isArchived);
     if (req.body?.usualItem !== undefined) updates.usualItem = String(req.body.usualItem).trim();
     if (req.body?.notes !== undefined) updates.notes = String(req.body.notes).trim();
 

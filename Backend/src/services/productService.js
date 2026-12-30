@@ -49,6 +49,10 @@ export async function upsertProduct(payload) {
     productId,
     storeId,
     name: String(payload.name).trim(),
+    brand: payload.brand ? String(payload.brand).trim() : '',
+    netQuantity: payload.netQuantity ? String(payload.netQuantity).trim() : '',
+    mfgDate: payload.mfgDate ? String(payload.mfgDate).trim() : '',
+    barcode: payload.barcode ? String(payload.barcode).trim() : '',
     category: payload.category ? String(payload.category).trim() : 'Groceries',
     unit: payload.unit ? String(payload.unit).trim() : 'unit',
     price: Number(payload.price),
@@ -76,6 +80,10 @@ export async function upsertProduct(payload) {
 export async function updateProduct(storeId, productId, updates) {
   const allowed = {};
   if (updates.name !== undefined) allowed.name = String(updates.name).trim();
+  if (updates.brand !== undefined) allowed.brand = String(updates.brand).trim();
+  if (updates.netQuantity !== undefined) allowed.netQuantity = String(updates.netQuantity).trim();
+  if (updates.mfgDate !== undefined) allowed.mfgDate = String(updates.mfgDate).trim();
+  if (updates.barcode !== undefined) allowed.barcode = String(updates.barcode).trim();
   if (updates.category !== undefined) allowed.category = String(updates.category).trim();
   if (updates.unit !== undefined) allowed.unit = String(updates.unit).trim();
   if (updates.price !== undefined) allowed.price = Number(updates.price);

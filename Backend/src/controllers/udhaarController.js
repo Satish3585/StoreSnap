@@ -22,13 +22,15 @@ export const list = async (req, res, next) => {
         const safeLimit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
         const safePage = Math.max(1, Number(req.query.page || 1));
         cursor.skip((safePage - 1) * safeLimit).limit(safeLimit);
-        const [items, total] = await Promise.all([cursor.lean(), Udhaar.countDocuments(query)]);
+        const [rawItems, total] = await Promise.all([cursor.lean(), Udhaar.countDocuments(query)]);
+        const items = rawItems.map((u) => ({ ...u, ...udhaarService.computeUdhaarLedger(u) }));
         res.setHeader('X-Total-Count', String(total));
         res.setHeader('X-Page', String(safePage));
         res.setHeader('X-Limit', String(safeLimit));
         return res.json(req.query.paginate === 'true' ? { items, total, page: safePage, limit: safeLimit } : items);
       }
-      return res.json(await cursor.lean());
+      const rows = await cursor.lean();
+      return res.json(rows.map((u) => ({ ...u, ...udhaarService.computeUdhaarLedger(u) })));
     }
 
     return res.json(await udhaarService.getUdhaarByStore(storeId));

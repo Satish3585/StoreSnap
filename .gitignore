@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Environment & secrets (keep *.example templates)
+.env
+**/.env
+.env.*
+**/.env.*
+!.env.example
+!**/.env.example
+!.env.production.example
+!**/.env.production.example
+*.pem
+*.key
+
+# Build outputs
+dist/
+**/dist/
+build/
+coverage/
+
+# Logs & local artifacts
+*.log
+npm-debug.log*
+playwright-report/
+test-results/
+.DS_Store
+
+# Uploaded user files (keep directory placeholder)
+Backend/uploads/*
+!Backend/uploads/.gitkeep

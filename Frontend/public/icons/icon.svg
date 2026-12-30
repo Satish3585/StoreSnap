@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="StoreSnap">
+  <rect width="512" height="512" rx="112" fill="#0F172A"/>
+  <rect x="76" y="76" width="360" height="360" rx="76" fill="#1E293B"/>
+  <path d="M168 188h176M168 256h128M168 324h92" stroke="#F59E0B" stroke-width="34" stroke-linecap="round"/>
+  <circle cx="332" cy="316" r="40" fill="#10B981"/>
+</svg>

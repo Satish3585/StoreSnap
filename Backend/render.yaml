@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: storesnap-backend
+    env: node
+    plan: starter
+    rootDir: Backend
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ENFORCE_AUTH
+        value: "true"
+      - key: REQUIRE_TRANSACTIONS
+        value: "true"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAME_SITE
+        value: lax
+      - key: BCRYPT_COST
+        value: "12"
+      - key: ACCESS_TOKEN_TTL
+        value: 15m
+      - key: REFRESH_TOKEN_TTL_DAYS
+        value: "7"
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN
+        sync: false
+      - key: PAYMENT_GATEWAY_PROVIDER
+        value: assisted_upi
+      - key: PAYMENT_WEBHOOK_SECRET
+        sync: false
+      - key: REDIS_URL
+        sync: false

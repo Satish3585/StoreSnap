@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import useAuth from '../hooks/useAuth.js';
 import useOffline from '../hooks/useOffline.js';
 import { useLanguage } from '../context/LanguageContext.jsx';
@@ -8,6 +8,7 @@ import { upsertCacheItem } from '../database/localDatabase.js';
 import { enqueueSyncOp } from '../sync/syncQueue.js';
 import { recognizeLabelText } from '../utils/ocrWorker.js';
 import { parseLabelMetadata } from '../utils/labelParser.js';
+import { saveScanDraft, clearScanDraft } from '../utils/scanDraft.js';
 import { parseVoiceProductTranscript } from '../utils/voiceParser.js';
 import { parseExpiryFromText, daysUntil, formatDisplayDate } from '../utils/dateUtils.js';
 import { isNonEmptyString, isValidPrice } from '../utils/validation.js';
@@ -22,6 +23,7 @@ export default function ScanProduct({ sync }) {
   const { storeId } = useAuth();
   const isOffline = useOffline();
   const { t, lang } = useLanguage();
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const voiceMode = searchParams.get('mode') === 'voice';
 
@@ -39,6 +41,9 @@ export default function ScanProduct({ sync }) {
   const [uploadedPhotoMeta, setUploadedPhotoMeta] = useState({ imageUrl: '', photoStorageKey: '' });
   const [ocrLoading, setOcrLoading] = useState(false);
   const [ocrProgress, setOcrProgress] = useState(0);
+  const [ocrTextConfidence, setOcrTextConfidence] = useState(0);
+  const [barcodeLoading, setBarcodeLoading] = useState(false);
+  const [barcodeStatus, setBarcodeStatus] = useState('');
   const [rawText, setRawText] = useState('');
   const [parsed, setParsed] = useState({ expiryDate: '', confidence: 0, matchedText: '', format: '' });
   const [editableExpiry, setEditableExpiry] = useState('');
@@ -161,9 +166,96 @@ export default function ScanProduct({ sync }) {
     setPhotoFile(null);
     setUploadedPhotoMeta({ imageUrl: '', photoStorageKey: '' });
     setRawText('');
+    setOcrTextConfidence(0);
+    setBarcodeStatus('');
+    setExtractedSummary([]);
+    clearScanDraft();
     setError('');
     setFeedback('');
     if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const applyExtractedMetadata = (extractedText, { forceOverwrite = false } = {}) => {
+    const meta = parseLabelMetadata(extractedText);
+    setExtractedSummary(meta.extractedFields);
+    if (meta.productName && (forceOverwrite || !name.trim())) setName(meta.productName);
+    if (meta.brand && (forceOverwrite || !brand.trim())) setBrand(meta.brand);
+    if (meta.unit && (forceOverwrite || !unit.trim() || unit === 'pack')) setUnit(meta.unit);
+    if (meta.mfgDate && (forceOverwrite || !mfgDate.trim())) setMfgDate(meta.mfgDate);
+    if (meta.expiryDate && (forceOverwrite || !editableExpiry)) {
+      setEditableExpiry(meta.expiryDate);
+      setConfirmed(false);
+    }
+    return meta;
+  };
+
+  const handleDetectBarcode = async () => {
+    if (!photoFile && !photoPreview) {
+      setError('Select or capture a product photo first to scan a barcode.');
+      return;
+    }
+    if (typeof window === 'undefined' || !('BarcodeDetector' in window)) {
+      setBarcodeStatus('Automatic barcode detection is not supported in this browser. Enter the barcode manually.');
+      return;
+    }
+    setBarcodeLoading(true);
+    setBarcodeStatus('');
+    setError('');
+    try {
+      const detector = new window.BarcodeDetector({
+        formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'qr_code'],
+      });
+      const bitmap = await createImageBitmap(photoFile || (await fetch(photoPreview).then((r) => r.blob())));
+      const barcodes = await detector.detect(bitmap);
+      if (bitmap.close) bitmap.close();
+      const first = barcodes?.[0]?.rawValue ? String(barcodes[0].rawValue).trim() : '';
+      if (first) {
+        setBarcode(first);
+        setBarcodeStatus(`Barcode detected separately from OCR: ${first}`);
+      } else {
+        setBarcodeStatus('No barcode detected in this image. You can enter it manually.');
+      }
+    } catch {
+      setBarcodeStatus('Could not decode a barcode from this image. Enter it manually.');
+    } finally {
+      setBarcodeLoading(false);
+    }
+  };
+
+  const buildCurrentDraft = (overrides = {}) => ({
+    name: overrides.name ?? name,
+    brand: overrides.brand ?? brand,
+    netQuantity: overrides.unit ?? unit,
+    unit: overrides.unit ?? unit,
+    mfgDate: overrides.mfgDate ?? mfgDate,
+    expiryDate: overrides.expiryDate ?? editableExpiry,
+    barcode: overrides.barcode ?? barcode,
+    category,
+    price,
+    stockQty,
+    rawScanText: overrides.rawText ?? rawText,
+    ocrConfidence: overrides.ocrTextConfidence ?? ocrTextConfidence,
+    expiryConfidence: overrides.expiryConfidence ?? parsed.confidence ?? 0,
+    expiryConfirmed: Boolean(overrides.confirmed ?? confirmed),
+    extractedFields: overrides.extractedSummary ?? extractedSummary,
+    imageUrl: overrides.imageUrl ?? uploadedPhotoMeta.imageUrl,
+    photoStorageKey: overrides.photoStorageKey ?? uploadedPhotoMeta.photoStorageKey,
+    barcodeSource: barcode ? 'detected_or_manual' : '',
+  });
+
+  const handleOpenInAddProduct = async () => {
+    let photoDataUrl = '';
+    if (!uploadedPhotoMeta.imageUrl && photoFile && photoFile.size <= 400 * 1024) {
+      photoDataUrl = await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(photoFile);
+      });
+    }
+    const draft = { ...buildCurrentDraft(), photoDataUrl };
+    saveScanDraft(draft);
+    navigate('/add-product', { state: { scanDraft: draft } });
   };
 
   const handleRunOcr = async () => {
@@ -179,16 +271,25 @@ export default function ScanProduct({ sync }) {
     try {
       // Try server upload + optional Vision API when online; fall back cleanly to local Tesseract.js worker
       let extractedText = '';
+      let detectedConfidence = 0;
+      let nextImageUrl = uploadedPhotoMeta.imageUrl;
+      let nextStorageKey = uploadedPhotoMeta.photoStorageKey;
+
       if (!isOffline && photoFile) {
         try {
           const uploaded = await uploadPackPhoto(storeId, photoFile);
           if (uploaded?.imageUrl || uploaded?.storageKey) {
+            nextImageUrl = uploaded.imageUrl || '';
+            nextStorageKey = uploaded.storageKey || '';
             setUploadedPhotoMeta({
-              imageUrl: uploaded.imageUrl || '',
-              photoStorageKey: uploaded.storageKey || '',
+              imageUrl: nextImageUrl,
+              photoStorageKey: nextStorageKey,
             });
           }
-          if (uploaded?.ocrText) extractedText = uploaded.ocrText;
+          if (uploaded?.ocrText) {
+            extractedText = uploaded.ocrText;
+            detectedConfidence = Number(uploaded.ocrConfidence || 0.75);
+          }
         } catch {
           // Upload failure falls through to on-device OCR worker below
         }
@@ -199,27 +300,39 @@ export default function ScanProduct({ sync }) {
           onProgress: (pct) => setOcrProgress(pct),
         });
         extractedText = res.text;
+        detectedConfidence = Number(res.confidence || 0);
       }
+
+      setOcrTextConfidence(detectedConfidence);
 
       if (extractedText) {
         setRawText(extractedText);
-        const meta = parseLabelMetadata(extractedText);
-        setExtractedSummary(meta.extractedFields);
-        if (meta.productName && !name.trim()) setName(meta.productName);
-        if (meta.brand && !brand.trim()) setBrand(meta.brand);
-        if (meta.unit) setUnit(meta.unit);
-        if (meta.mfgDate) setMfgDate(meta.mfgDate);
-        if (meta.expiryDate) setEditableExpiry(meta.expiryDate);
+        const meta = applyExtractedMetadata(extractedText);
+        const nextDraft = buildCurrentDraft({
+          name: meta.productName || name,
+          brand: meta.brand || brand,
+          unit: meta.unit || unit,
+          mfgDate: meta.mfgDate || mfgDate,
+          expiryDate: meta.expiryDate || editableExpiry,
+          rawText: extractedText,
+          ocrTextConfidence: detectedConfidence,
+          expiryConfidence: meta.expiryConfidence || 0,
+          extractedSummary: meta.extractedFields,
+          imageUrl: nextImageUrl,
+          photoStorageKey: nextStorageKey,
+        });
+        saveScanDraft(nextDraft);
+
         if (meta.extractedFields.length > 0) {
           const expiryNote = meta.expiryDate
-            ? ''
+            ? ' Please review and confirm the expiry date before saving.'
             : ' Expiry date not detected. Please enter it manually.';
           setFeedback(
-            `OCR read text and detected: ${meta.extractedFields.join(', ')}. Review and fill any missing fields manually.${expiryNote}`
+            `OCR read text (${Math.round(detectedConfidence * 100)}% text confidence) and detected: ${meta.extractedFields.join(', ')}. You can edit here or click "Open in Add Product Form".${expiryNote}`
           );
         } else {
           setFeedback(
-            'OCR read text, but could not reliably identify product fields. Expiry date not detected. Please enter it manually.'
+            `OCR read text (${Math.round(detectedConfidence * 100)}% text confidence), but could not reliably identify product fields. Enter missing details manually.`
           );
         }
       } else {
@@ -311,6 +424,7 @@ export default function ScanProduct({ sync }) {
       await upsertCacheItem('products_cache', payload).catch(() => {});
       if (isOffline) throw new Error('offline');
       await createProduct(payload);
+      clearScanDraft();
       setFeedback(`${payload.name} saved.`);
       setConfirmed(false);
     } catch (err) {
@@ -319,6 +433,7 @@ export default function ScanProduct({ sync }) {
         return;
       }
       await enqueueSyncOp({ storeId, entity: 'product', action: 'UPSERT', payload });
+      clearScanDraft();
       await sync?.refreshCount(storeId);
       setFeedback(`${t('sync.stateSavedDevice')} — ${t('sync.stateWaiting')}`);
       setConfirmed(false);
@@ -394,12 +509,22 @@ export default function ScanProduct({ sync }) {
             >
               {ocrLoading ? t('scan.ocrRunning', { pct: ocrProgress }) : t('scan.runOcr')}
             </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={barcodeLoading || (!photoFile && !photoPreview)}
+              onClick={handleDetectBarcode}
+            >
+              {barcodeLoading ? 'Scanning barcode…' : 'Detect Barcode'}
+            </button>
             {photoPreview && (
               <button type="button" className="btn btn-outline btn-sm" onClick={handleRetake}>
                 {t('scan.retake')}
               </button>
             )}
           </div>
+
+          {barcodeStatus && <p className="field-hint spacer-xs">{barcodeStatus}</p>}
 
           {cameraActive && (
             <div className="camera-box spacer-sm">
@@ -416,9 +541,27 @@ export default function ScanProduct({ sync }) {
           <p className="field-hint spacer-xs">{t('scan.ocrUncertainNote')}</p>
 
           <div className="field spacer-sm">
-            <label className="field-label" htmlFor="raw-label-text">
-              {t('scan.rawText')}
-            </label>
+            <div className="card-title-row">
+              <label className="field-label" htmlFor="raw-label-text">
+                {t('scan.rawText')}
+              </label>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={!rawText.trim()}
+                onClick={() => {
+                  const meta = applyExtractedMetadata(rawText);
+                  saveScanDraft(buildCurrentDraft({ extractedSummary: meta.extractedFields }));
+                  if (meta.extractedFields.length > 0) {
+                    setFeedback(`Extracted from text: ${meta.extractedFields.join(', ')}. Review carefully.`);
+                  } else {
+                    setFeedback('Could not reliably extract product fields from the text. Enter manually.');
+                  }
+                }}
+              >
+                Extract fields from text
+              </button>
+            </div>
             <textarea
               id="raw-label-text"
               placeholder={t('scan.rawPlaceholder')}
@@ -430,9 +573,16 @@ export default function ScanProduct({ sync }) {
           <div className="card card-tight card-amber">
             <div className="card-title-row">
               <strong className="card-title">{t('scan.parsedTitle')}</strong>
-              <span className={`pill ${confPct >= 88 ? 'pill-emerald' : confPct >= 65 ? 'pill-amber' : 'pill-red'}`}>
-                {t('scan.confidence', { pct: confPct })}
-              </span>
+              <div className="btn-row">
+                {ocrTextConfidence > 0 && (
+                  <span className="pill pill-navy tabular-nums">
+                    OCR {Math.round(ocrTextConfidence * 100)}%
+                  </span>
+                )}
+                <span className={`pill tabular-nums ${confPct >= 88 ? 'pill-emerald' : confPct >= 65 ? 'pill-amber' : 'pill-red'}`}>
+                  {t('scan.confidence', { pct: confPct })}
+                </span>
+              </div>
             </div>
             <div className="confidence-track">
               <div className={confBarClass} style={{ width: `${confPct}%` }} />
@@ -609,13 +759,23 @@ export default function ScanProduct({ sync }) {
             </label>
           )}
 
-          <button type="submit" className="btn btn-primary btn-full" disabled={saving}>
-            {saving
-              ? t('common.saving')
-              : isOffline
-                ? t('scan.saveOffline')
-                : t('scan.saveOnline')}
-          </button>
+          <div className="btn-row" style={{ flexWrap: 'wrap' }}>
+            <button type="submit" className="btn btn-primary" style={{ flex: '1 1 200px' }} disabled={saving}>
+              {saving
+                ? t('common.saving')
+                : isOffline
+                  ? t('scan.saveOffline')
+                  : t('scan.saveOnline')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              style={{ flex: '1 1 200px' }}
+              onClick={handleOpenInAddProduct}
+            >
+              Open in Add Product Form
+            </button>
+          </div>
         </form>
       </div>
     </div>

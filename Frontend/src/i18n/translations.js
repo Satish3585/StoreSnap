@@ -139,7 +139,7 @@ export const translations = {
     'sync.discard': 'Discard',
     'sync.upToDate': 'Up to date with server',
     'sync.summary': 'Synced {applied} applied, {duplicates} duplicate-safe, {conflicts} conflicts, {failed} failed',
-    'sync.errorApi': 'Sync paused — backend API unreachable on port 5000.',
+    'sync.errorApi': 'Sync paused — backend API unreachable. Check your connection and retry.',
     'sync.offlineSkipped': 'Offline mode active ({count} ops queued locally). Disable Offline mode to flush.',
 
     'products.title': 'Products stock',

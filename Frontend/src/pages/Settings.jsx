@@ -1,29 +1,33 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import useAuth from '../hooks/useAuth.js';
 import { useOfflineControl } from '../context/OfflineContext.jsx';
 import { useLanguage } from '../context/LanguageContext.jsx';
+import { useTheme } from '../context/ThemeContext.jsx';
 import LanguageSwitcher from '../components/layout/LanguageSwitcher.jsx';
 import { getShopInitials } from '../components/layout/AppShell.jsx';
 import {
   logoutUser,
   fetchStoreProfile,
   updateStoreProfile,
-  uploadStoreLogo,
 } from '../services/authService.js';
 import { getQueuedOps, clearQueuedOps } from '../sync/syncQueue.js';
 import { clearStoreCaches, getMeta, setMeta } from '../database/localDatabase.js';
-import { getApiBaseUrl, resolveApiAssetUrl } from '../services/api.js';
+import { getApiBaseUrl } from '../services/api.js';
+import {
+  DEFAULT_OWNER_AVATAR,
+  validateProfilePhotoFile,
+  readFileAsDataUrl,
+  loadOwnerProfilePhoto,
+  saveOwnerProfilePhoto,
+} from '../utils/profilePhoto.js';
 import { enqueueSyncOp } from '../sync/syncQueue.js';
 import { formatDisplayDate } from '../utils/dateUtils.js';
 
-const ALLOWED_LOGO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic']);
-const MAX_LOGO_BYTES = 2 * 1024 * 1024;
-
 export default function Settings({ sync }) {
-  const { storeId, setStoreId, storeProfile, setStoreProfile, user, logout } = useAuth();
+  const { storeId, setStoreId, storeProfile, setStoreProfile, user, isAuthenticated, logout } = useAuth();
   const { isOffline, browserOnline, forceOffline, setForceOffline, apiUnreachable } = useOfflineControl();
   const { t, languages } = useLanguage();
-  const logoInputRef = useRef(null);
+  const { theme, setTheme, themes } = useTheme();
 
   const [storeInput, setStoreInput] = useState(storeId);
   const [apiUrl, setApiUrl] = useState(getApiBaseUrl());
@@ -38,11 +42,58 @@ export default function Settings({ sync }) {
     whatsappNumber: storeProfile?.whatsappNumber || '',
     location: storeProfile?.location || '',
     storeType: storeProfile?.storeType || 'kirana',
-    logoUrl: storeProfile?.logoUrl || '',
-    logoStorageKey: storeProfile?.logoStorageKey || '',
   });
   const [savingProfile, setSavingProfile] = useState(false);
-  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [ownerPhoto, setOwnerPhoto] = useState(() => loadOwnerProfilePhoto(user));
+  const [pendingPhotoPreview, setPendingPhotoPreview] = useState('');
+  const [photoError, setPhotoError] = useState('');
+
+  useEffect(() => {
+    setOwnerPhoto(loadOwnerProfilePhoto(user));
+    setPendingPhotoPreview('');
+    setPhotoError('');
+  }, [user?.id, user?._id, user?.email]);
+
+  const handleSelectOwnerPhoto = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPhotoError('');
+    setMessage('');
+    const errMsg = validateProfilePhotoFile(file);
+    if (errMsg) {
+      setPhotoError(errMsg);
+      e.target.value = '';
+      return;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setPendingPhotoPreview(dataUrl);
+    } catch (err) {
+      setPhotoError(err.message || 'Failed to read selected photo.');
+    }
+    e.target.value = '';
+  };
+
+  const handleSaveOwnerPhoto = () => {
+    if (!pendingPhotoPreview) return;
+    setPhotoError('');
+    const res = saveOwnerProfilePhoto(user, pendingPhotoPreview);
+    if (!res.ok) {
+      setPhotoError(res.error);
+      return;
+    }
+    setOwnerPhoto(pendingPhotoPreview);
+    setPendingPhotoPreview('');
+    setMessage('Owner profile photo saved.');
+  };
+
+  const handleRemoveOwnerPhoto = () => {
+    setPhotoError('');
+    saveOwnerProfilePhoto(user, '');
+    setOwnerPhoto('');
+    setPendingPhotoPreview('');
+    setMessage('Owner profile photo removed.');
+  };
 
   const loadQueue = useCallback(async () => {
     const ops = await getQueuedOps().catch(() => []);
@@ -98,8 +149,6 @@ export default function Settings({ sync }) {
       whatsappNumber: String(profile.whatsappNumber || '').trim(),
       location: String(profile.location || '').trim(),
       storeType: profile.storeType || 'kirana',
-      logoUrl: profile.logoUrl || '',
-      logoStorageKey: profile.logoStorageKey || '',
     };
 
     setSavingProfile(true);
@@ -124,73 +173,6 @@ export default function Settings({ sync }) {
       setMessage(`${t('sync.stateSavedDevice')} — ${t('sync.stateWaiting')}`);
     } finally {
       setSavingProfile(false);
-    }
-  };
-
-  const handleLogoUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError('');
-    setMessage('');
-
-    if (!ALLOWED_LOGO_TYPES.has(file.type)) {
-      if (logoInputRef.current) logoInputRef.current.value = '';
-      return setError(t('profile.errPhotoType'));
-    }
-    if (file.size > MAX_LOGO_BYTES) {
-      if (logoInputRef.current) logoInputRef.current.value = '';
-      return setError(t('profile.errPhotoSize'));
-    }
-    if (isOffline) {
-      if (logoInputRef.current) logoInputRef.current.value = '';
-      return setError(t('auth.errOffline'));
-    }
-
-    setUploadingLogo(true);
-    try {
-      const res = await uploadStoreLogo(storeId, file);
-      const nextStore = res.store || {
-        ...(storeProfile || {}),
-        storeId,
-        logoUrl: res.logoUrl,
-        logoStorageKey: res.storageKey,
-      };
-      setProfile((prev) => ({
-        ...prev,
-        logoUrl: res.logoUrl,
-        logoStorageKey: res.storageKey,
-      }));
-      setStoreProfile(nextStore);
-      await setMeta(`storeProfile:${storeId}`, nextStore).catch(() => {});
-      setMessage(t('profile.photoSaved'));
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setUploadingLogo(false);
-      if (logoInputRef.current) logoInputRef.current.value = '';
-    }
-  };
-
-  const handleRemoveLogo = async () => {
-    setError('');
-    setMessage('');
-    const next = { ...(storeProfile || {}), storeId, logoUrl: '', logoStorageKey: '' };
-    setProfile((prev) => ({ ...prev, logoUrl: '', logoStorageKey: '' }));
-    setStoreProfile(next);
-    await setMeta(`storeProfile:${storeId}`, next).catch(() => {});
-    try {
-      if (isOffline) throw new Error('offline');
-      await updateStoreProfile({ storeId, logoUrl: '', logoStorageKey: '' });
-      setMessage(t('profile.photoRemoved'));
-    } catch {
-      await enqueueSyncOp({
-        storeId,
-        entity: 'store',
-        action: 'UPDATE',
-        payload: { logoUrl: '', logoStorageKey: '' },
-      });
-      await sync?.refreshCount(storeId);
-      setMessage(`${t('sync.stateSavedDevice')} — ${t('sync.stateWaiting')}`);
     }
   };
 
@@ -230,12 +212,17 @@ export default function Settings({ sync }) {
   const conflicts = sync?.conflicts || [];
   const connectionModeText = forceOffline
     ? t('dashboard.modeOfflineManual')
-    : isOffline
+    : !browserOnline
       ? t('dashboard.modeOfflineBrowser')
       : apiUnreachable
         ? t('dashboard.modeApiDown')
-        : t('dashboard.modeOnline');
-  const logoSrc = resolveApiAssetUrl(profile.logoUrl);
+        : !isAuthenticated
+          ? 'Online (signed out)'
+          : sync?.syncState === 'failed'
+            ? 'Online (sync failed)'
+            : sync?.pendingCount > 0
+              ? `Online (${sync.pendingCount} sync pending)`
+              : 'Online and authenticated';
   const initials = getShopInitials(profile.name, 'S');
   const syncStateLabel =
     sync?.syncState === 'syncing'
@@ -310,7 +297,8 @@ export default function Settings({ sync }) {
         </section>
       )}
 
-      <div className="settings-grid">
+      <div className="settings-masonry">
+        <div className="settings-col">
         {/* Optional Shop Profile (separate from personal login account) */}
         <form className="card" onSubmit={handleSaveProfile}>
           <h2 className="card-title">{t('profile.title')}</h2>
@@ -318,43 +306,11 @@ export default function Settings({ sync }) {
 
           <div className="profile-avatar-row spacer-sm">
             <div className="profile-avatar-lg" aria-label={profile.name || t('brand.name')}>
-              {logoSrc ? (
-                <img src={logoSrc} alt={profile.name || t('brand.name')} className="profile-avatar-img" />
-              ) : (
-                initials
-              )}
+              {initials}
             </div>
             <div>
-              <div className="btn-row">
-                <label className="btn btn-outline btn-sm" htmlFor="shop-logo-upload">
-                  {uploadingLogo
-                    ? t('profile.uploading')
-                    : logoSrc
-                      ? t('profile.changePhoto')
-                      : t('profile.uploadPhoto')}
-                </label>
-                <input
-                  ref={logoInputRef}
-                  id="shop-logo-upload"
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/heic"
-                  className="sr-only"
-                  disabled={uploadingLogo}
-                  onChange={handleLogoUpload}
-                />
-                {logoSrc && (
-                  <button
-                    type="button"
-                    className="btn btn-danger-outline btn-sm"
-                    onClick={handleRemoveLogo}
-                  >
-                    {t('profile.removePhoto')}
-                  </button>
-                )}
-              </div>
-              <p className="field-hint">
-                {logoSrc ? t('profile.photoHint') : t('profile.noPhotoNote')}
-              </p>
+              <strong className="item-name">{profile.name || t('brand.name')}</strong>
+              <p className="field-hint">{profile.location || t('brand.tagline')}</p>
             </div>
           </div>
 
@@ -418,64 +374,6 @@ export default function Settings({ sync }) {
             {savingProfile ? t('common.saving') : t('profile.save')}
           </button>
         </form>
-
-        <div className="dashboard-col">
-          <section className="card">
-            <h2 className="card-title">{t('settings.langTitle')}</h2>
-            <p className="muted-note spacer-xs">{t('settings.langDesc')}</p>
-            <div className="spacer-sm">
-              <LanguageSwitcher variant="pills" tone="light" onChange={handleLanguageChange} />
-            </div>
-          </section>
-
-          <section className="card">
-            <div className="card-title-row">
-              <h2 className="card-title">{t('settings.offlineModeTitle')}</h2>
-              <span className={`pill ${forceOffline ? 'pill-amber' : 'pill-emerald'}`}>
-                {forceOffline ? t('status.offlineOn') : t('status.offlineOff')}
-              </span>
-            </div>
-            <p className="muted-note">{t('settings.offlineModeDesc')}</p>
-            {!browserOnline && (
-              <p className="field-hint spacer-xs">{t('settings.browserOfflineNote')}</p>
-            )}
-            <div className="spacer-sm">
-              <button
-                type="button"
-                className={`btn btn-full ${forceOffline ? 'btn-primary' : 'btn-outline'}`}
-                aria-pressed={forceOffline}
-                onClick={handleToggleOffline}
-              >
-                {forceOffline ? t('settings.offlineToggleOn') : t('settings.offlineToggleOff')}
-              </button>
-            </div>
-          </section>
-
-          <section className="card">
-            <h2 className="card-title">{t('profile.accountTitle')}</h2>
-            <p className="muted-note spacer-xs">
-              {user
-                ? t('settings.sessionSignedIn', { name: user.name, email: user.email })
-                : t('settings.sessionDemo')}
-            </p>
-            {user && (
-              <div className="chip-row spacer-xs">
-                <span className="pill pill-navy">
-                  {t('profile.roleLabel')}: {user.role === 'staff' ? t('auth.roleStaff') : t('auth.roleOwner')}
-                </span>
-              </div>
-            )}
-            {user && (
-              <button
-                type="button"
-                className="btn btn-danger-outline btn-sm spacer-xs"
-                onClick={handleLogout}
-              >
-                {t('settings.signOut')}
-              </button>
-            )}
-          </section>
-        </div>
 
         <section className="card">
           <div className="card-title-row">
@@ -575,6 +473,162 @@ export default function Settings({ sync }) {
             {t('settings.saveConfig')}
           </button>
         </form>
+        </div>
+
+        <div className="settings-col">
+          <section className="card">
+            <h2 className="card-title">{t('profile.accountTitle')}</h2>
+            <p className="muted-note spacer-xs">
+              {user
+                ? t('settings.sessionSignedIn', { name: user.name, email: user.email })
+                : t('settings.sessionDemo')}
+            </p>
+
+            {/* Owner Profile Photo (distinct from shop/store logo) */}
+            <div className="profile-avatar-row spacer-sm">
+              <div className="owner-photo-preview-lg" aria-label={user?.name || 'Owner profile photo'}>
+                <img
+                  src={pendingPhotoPreview || ownerPhoto || DEFAULT_OWNER_AVATAR}
+                  alt={user?.name ? `${user.name} profile` : 'Default StoreSnap owner avatar'}
+                  className="owner-avatar-img"
+                />
+              </div>
+              <div className="owner-photo-controls">
+                <div className="btn-row">
+                  <label className="btn btn-outline btn-sm" htmlFor="owner-photo-input">
+                    {ownerPhoto || pendingPhotoPreview ? 'Replace photo' : 'Upload profile photo'}
+                  </label>
+                  <input
+                    id="owner-photo-input"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    onChange={handleSelectOwnerPhoto}
+                  />
+                  {pendingPhotoPreview && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={handleSaveOwnerPhoto}
+                    >
+                      Save photo
+                    </button>
+                  )}
+                  {(ownerPhoto || pendingPhotoPreview) && (
+                    <button
+                      type="button"
+                      className="btn btn-danger-outline btn-sm"
+                      onClick={handleRemoveOwnerPhoto}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+                <p className="field-hint">
+                  Owner avatar shown in sidebar (JPEG, PNG, or WebP, max 2 MB).
+                </p>
+                {photoError && <p className="field-hint" style={{ color: 'var(--red-ink)' }}>{photoError}</p>}
+              </div>
+            </div>
+
+            {user && (
+              <div className="chip-row spacer-xs">
+                <span className="pill pill-navy">
+                  {t('profile.roleLabel')}: {user.role === 'staff' ? t('auth.roleStaff') : t('auth.roleOwner')}
+                </span>
+              </div>
+            )}
+            {user && (
+              <button
+                type="button"
+                className="btn btn-danger-outline btn-sm spacer-xs"
+                onClick={handleLogout}
+              >
+                {t('settings.signOut')}
+              </button>
+            )}
+          </section>
+
+          <section className="card" aria-label="Theme Appearance">
+            <div className="card-title-row">
+              <h2 className="card-title">Theme Appearance</h2>
+              <span className="pill pill-amber">
+                {themes.find((th) => th.id === theme)?.name || 'Fusion'}
+              </span>
+            </div>
+            <p className="muted-note spacer-xs">
+              Choose your preferred workspace appearance. Changes apply immediately and stay saved on this device.
+            </p>
+            <div className="theme-picker-grid spacer-sm" role="radiogroup" aria-label="Select application theme">
+              {themes.map((opt) => {
+                const isActive = theme === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isActive}
+                    className={`theme-card ${isActive ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setTheme(opt.id);
+                      setMessage(`Theme switched to ${opt.name} (${opt.badge}).`);
+                    }}
+                  >
+                    <div className={`theme-preview theme-preview-${opt.id}`} aria-hidden="true">
+                      <span className="tp-sidebar" />
+                      <div className="tp-main">
+                        <span className="tp-hero" />
+                        <div className="tp-row">
+                          <span className="tp-card" />
+                          <span className="tp-card" />
+                          <span className="tp-card tp-card-accent" />
+                        </div>
+                      </div>
+                    </div>
+                    <div className="theme-card-head">
+                      <strong className="theme-card-name">
+                        {opt.name} — {opt.badge}
+                      </strong>
+                      {isActive && <span className="pill pill-emerald">Active</span>}
+                    </div>
+                    <span className="theme-card-desc">{opt.description}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="card">
+            <h2 className="card-title">{t('settings.langTitle')}</h2>
+            <p className="muted-note spacer-xs">{t('settings.langDesc')}</p>
+            <div className="spacer-sm">
+              <LanguageSwitcher variant="pills" tone="light" onChange={handleLanguageChange} />
+            </div>
+          </section>
+
+          <section className="card">
+            <div className="card-title-row">
+              <h2 className="card-title">{t('settings.offlineModeTitle')}</h2>
+              <span className={`pill ${forceOffline ? 'pill-amber' : 'pill-emerald'}`}>
+                {forceOffline ? t('status.offlineOn') : t('status.offlineOff')}
+              </span>
+            </div>
+            <p className="muted-note">{t('settings.offlineModeDesc')}</p>
+            {!browserOnline && (
+              <p className="field-hint spacer-xs">{t('settings.browserOfflineNote')}</p>
+            )}
+            <div className="spacer-sm">
+              <button
+                type="button"
+                className={`btn btn-full ${forceOffline ? 'btn-primary' : 'btn-outline'}`}
+                aria-pressed={forceOffline}
+                onClick={handleToggleOffline}
+              >
+                {forceOffline ? t('settings.offlineToggleOn') : t('settings.offlineToggleOff')}
+              </button>
+            </div>
+          </section>
+        </div>
       </div>
     </div>
   );

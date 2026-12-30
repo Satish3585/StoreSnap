@@ -19,8 +19,8 @@ import Register from '../pages/Register.jsx';
 import PublicStorefront from '../pages/PublicStorefront.jsx';
 
 export default function AppRoutes() {
-  const { storeId } = useAuth();
-  const sync = useSync(storeId);
+  const { storeId, isAuthenticated } = useAuth();
+  const sync = useSync(storeId, isAuthenticated);
 
   return (
     <Routes>

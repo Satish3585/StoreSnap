@@ -117,7 +117,21 @@ export const update = async (req, res, next) => {
       if (digits.length < 10 || digits.length > 15) {
         throw new ApiError(400, 'A valid phone number (10-15 digits) is required', 'VALIDATION_ERROR');
       }
-      updates.phone = normalizeIndianMobile(rawPhone) || rawPhone;
+      const nextPhone = normalizeIndianMobile(rawPhone) || rawPhone;
+      const duplicatePhone = await Customer.findOne({
+        storeId,
+        customerId: { $ne: customerId },
+        isArchived: { $ne: true },
+        phone: { $in: [nextPhone, digits.slice(-10), `+91${digits.slice(-10)}`] },
+      }).lean();
+      if (duplicatePhone) {
+        throw new ApiError(
+          409,
+          `Another customer already uses this phone number (${duplicatePhone.name})`,
+          'DUPLICATE_CUSTOMER'
+        );
+      }
+      updates.phone = nextPhone;
     }
     if (req.body?.isArchived !== undefined) updates.isArchived = Boolean(req.body.isArchived);
     if (req.body?.usualItem !== undefined) updates.usualItem = String(req.body.usualItem).trim();

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import useAuth from '../hooks/useAuth.js';
 import useOffline from '../hooks/useOffline.js';
@@ -6,8 +6,8 @@ import { useLanguage } from '../context/LanguageContext.jsx';
 import NavIcon from '../components/layout/NavIcons.jsx';
 import UpiQrCard from '../components/common/UpiQrCard.jsx';
 import StorefrontQrCard from '../components/common/StorefrontQrCard.jsx';
-import { fetchStoreProfile, updateStoreProfile, uploadStoreLogo } from '../services/authService.js';
-import { downloadCsv, resolveApiAssetUrl } from '../services/api.js';
+import { fetchStoreProfile, updateStoreProfile } from '../services/authService.js';
+import { downloadCsv } from '../services/api.js';
 import { getMeta, setMeta } from '../database/localDatabase.js';
 import { enqueueSyncOp } from '../sync/syncQueue.js';
 import { isValidUpiId, isNonEmptyString } from '../utils/validation.js';
@@ -30,11 +30,8 @@ export default function MyStore({ sync }) {
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
-  const [photoImgFailed, setPhotoImgFailed] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const photoInputRef = useRef(null);
 
   const loadStore = useCallback(async () => {
     setLoading(true);
@@ -98,66 +95,6 @@ export default function MyStore({ sync }) {
     }
   };
 
-  const handlePhotoUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError('');
-    setMessage('');
-    if (isOffline) {
-      if (photoInputRef.current) photoInputRef.current.value = '';
-      return setError('Shop photo upload requires an internet connection.');
-    }
-    if (file.size > 2 * 1024 * 1024) {
-      if (photoInputRef.current) photoInputRef.current.value = '';
-      return setError('Shop photo must be 2 MB or smaller.');
-    }
-    setUploadingPhoto(true);
-    try {
-      const res = await uploadStoreLogo(storeId, file);
-      const nextProfile = res.store || {
-        ...form,
-        storeId,
-        logoUrl: res.logoUrl,
-        logoStorageKey: res.storageKey,
-      };
-      setForm((prev) => ({ ...prev, ...nextProfile }));
-      setStoreProfile(nextProfile);
-      setPhotoImgFailed(false);
-      await setMeta(`storeProfile:${storeId}`, nextProfile).catch(() => {});
-      setMessage('Shop photo updated.');
-    } catch (err) {
-      setError(err.message || 'Failed to upload shop photo.');
-    } finally {
-      setUploadingPhoto(false);
-      if (photoInputRef.current) photoInputRef.current.value = '';
-    }
-  };
-
-  const handleRemovePhoto = async () => {
-    setError('');
-    setMessage('');
-    const next = { ...form, storeId, logoUrl: '', logoStorageKey: '' };
-    setForm(next);
-    setStoreProfile(next);
-    await setMeta(`storeProfile:${storeId}`, next).catch(() => {});
-    try {
-      if (isOffline) throw new Error('offline');
-      await updateStoreProfile({ storeId, logoUrl: '', logoStorageKey: '' });
-      setMessage('Shop photo removed.');
-    } catch {
-      await enqueueSyncOp({
-        storeId,
-        entity: 'store',
-        action: 'UPDATE',
-        payload: { logoUrl: '', logoStorageKey: '' },
-      });
-      await sync?.refreshCount(storeId);
-      setMessage(`${t('sync.stateSavedDevice')} — ${t('sync.stateWaiting')}`);
-    }
-  };
-
-  const currentShopPhoto = !photoImgFailed ? resolveApiAssetUrl(form.logoUrl || '') : '';
-
   const publicPath = `/shop/${encodeURIComponent(storeId)}`;
   const publicUrl =
     typeof window !== 'undefined' ? `${window.location.origin}${publicPath}` : publicPath;
@@ -220,50 +157,6 @@ export default function MyStore({ sync }) {
                   />
                 </div>
               )}
-            </section>
-
-            <section className="card">
-              <h2 className="card-title">Shop Photo / Banner</h2>
-              <p className="field-hint spacer-xs">
-                Displayed on your dashboard hero banner (JPG, PNG, WebP, or HEIC up to 2 MB).
-              </p>
-              <div className="store-banner-preview spacer-sm">
-                <img
-                  src={currentShopPhoto || '/images/default-kirana-hero.jpg'}
-                  alt={form.name ? `${form.name} banner` : 'Default grocery store banner'}
-                  className="store-banner-preview-img"
-                  onError={() => {
-                    if (currentShopPhoto) setPhotoImgFailed(true);
-                  }}
-                />
-              </div>
-              <div className="btn-row spacer-sm">
-                <label className="btn btn-primary btn-sm" htmlFor="mystore-photo-upload">
-                  {uploadingPhoto
-                    ? 'Uploading…'
-                    : currentShopPhoto
-                      ? 'Change Photo'
-                      : 'Upload Shop Photo'}
-                </label>
-                <input
-                  ref={photoInputRef}
-                  id="mystore-photo-upload"
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/heic"
-                  className="sr-only"
-                  disabled={uploadingPhoto}
-                  onChange={handlePhotoUpload}
-                />
-                {currentShopPhoto && (
-                  <button
-                    type="button"
-                    className="btn btn-danger-outline btn-sm"
-                    onClick={handleRemovePhoto}
-                  >
-                    Remove Photo
-                  </button>
-                )}
-              </div>
             </section>
 
             <section className="card">

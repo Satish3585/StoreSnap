@@ -5,6 +5,11 @@ import useAuth from '../../hooks/useAuth.js';
 import { useLanguage } from '../../context/LanguageContext.jsx';
 import { logoutUser } from '../../services/authService.js';
 import { resolveApiAssetUrl } from '../../services/api.js';
+import {
+  DEFAULT_OWNER_AVATAR,
+  loadOwnerProfilePhoto,
+  subscribeOwnerProfilePhoto,
+} from '../../utils/profilePhoto.js';
 import NavIcon from './NavIcons.jsx';
 import LanguageSwitcher from './LanguageSwitcher.jsx';
 
@@ -47,7 +52,7 @@ export function getShopInitials(name = '', fallback = 'S') {
 
 export default function AppShell({ sync, children }) {
   const { isOffline, forceOffline, browserOnline, apiUnreachable, toggleForceOffline } = useOfflineControl();
-  const { storeId, storeProfile, user, logout } = useAuth();
+  const { storeId, storeProfile, user, isAuthenticated, logout } = useAuth();
   const { t, hasChosenLanguage, dismissLanguagePrompt } = useLanguage();
   const location = useLocation();
   const navigate = useNavigate();
@@ -56,8 +61,14 @@ export default function AppShell({ sync, children }) {
   const [accountOpen, setAccountOpen] = useState(false);
   const [sidebarProfileOpen, setSidebarProfileOpen] = useState(false);
   const [logoError, setLogoError] = useState(false);
+  const [ownerPhoto, setOwnerPhoto] = useState(() => loadOwnerProfilePhoto(user));
   const accountMenuRef = useRef(null);
   const sidebarProfileRef = useRef(null);
+
+  useEffect(() => {
+    setOwnerPhoto(loadOwnerProfilePhoto(user));
+    return subscribeOwnerProfilePhoto(user, (next) => setOwnerPhoto(next));
+  }, [user?.id, user?._id, user?.email]);
 
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -127,12 +138,32 @@ export default function AppShell({ sync, children }) {
     navigate('/login');
   };
 
-  const statusKind = isOffline ? 'offline' : apiUnreachable ? 'error' : 'online';
-  const statusText = isOffline
-    ? t('status.offlineMode')
-    : apiUnreachable
-      ? t('status.apiUnreachable')
-      : t('status.online');
+  const statusKind = !browserOnline
+    ? 'offline'
+    : forceOffline
+      ? 'offline'
+      : apiUnreachable
+        ? 'error'
+        : !isAuthenticated
+          ? 'signed_out'
+          : sync?.syncState === 'failed'
+            ? 'error'
+            : sync?.pendingCount > 0
+              ? 'pending'
+              : 'online';
+  const statusText = !browserOnline
+    ? t('status.offline')
+    : forceOffline
+      ? t('status.offlineMode')
+      : apiUnreachable
+        ? t('status.apiUnreachable')
+        : !isAuthenticated
+          ? 'Online · Signed out'
+          : sync?.syncState === 'failed'
+            ? 'Sync failed'
+            : sync?.pendingCount > 0
+              ? `Online · ${sync.pendingCount} pending`
+              : t('status.online');
   const syncLabel = sync?.syncing
     ? t('sync.stateSyncing')
     : sync?.pendingCount > 0
@@ -144,6 +175,7 @@ export default function AppShell({ sync, children }) {
   const shopDisplayName = storeProfile?.name || t('brand.name');
   const shopOwnerText = storeProfile?.ownerName || user?.name || t('nav.workspaceFooter');
   const shopLogoSrc = !logoError ? resolveApiAssetUrl(storeProfile?.logoUrl || '') : '';
+  const sidebarAvatarSrc = ownerPhoto || shopLogoSrc || DEFAULT_OWNER_AVATAR;
   const hasNamedShop = Boolean(storeProfile?.name || user?.name);
   const shopInitials = getShopInitials(storeProfile?.name || user?.name || '', '');
   const brandSubText = storeProfile?.location || t('brand.tagline');
@@ -201,18 +233,20 @@ export default function AppShell({ sync, children }) {
             aria-label={shopDisplayName}
             title={collapsed ? shopDisplayName : undefined}
           >
-            <span className="sidebar-profile-avatar" aria-hidden={!shopLogoSrc}>
-              {shopLogoSrc ? (
+            <span className="sidebar-profile-avatar owner-avatar-circle" aria-hidden={!sidebarAvatarSrc}>
+              {sidebarAvatarSrc ? (
                 <img
-                  src={shopLogoSrc}
-                  alt={shopDisplayName}
-                  className="sidebar-profile-img"
-                  onError={() => setLogoError(true)}
+                  src={sidebarAvatarSrc}
+                  alt={shopOwnerText || shopDisplayName}
+                  className="sidebar-profile-img owner-avatar-img"
+                  onError={() => {
+                    if (!ownerPhoto) setLogoError(true);
+                  }}
                 />
               ) : hasNamedShop && shopInitials ? (
                 shopInitials
               ) : (
-                <NavIcon name="store" size={17} />
+                <NavIcon name="user" size={17} />
               )}
             </span>
             {!collapsed && (
@@ -288,11 +322,13 @@ export default function AppShell({ sync, children }) {
             <LanguageSwitcher variant="compact" tone="dark" />
             <span
               className={`status-chip top-status-chip ${
-                statusKind === 'offline'
+                statusKind === 'offline' || statusKind === 'pending'
                   ? 'status-offline'
                   : statusKind === 'error'
                     ? 'status-error'
-                    : 'status-online'
+                    : statusKind === 'signed_out'
+                      ? 'status-signed-out'
+                      : 'status-online'
               }`}
               title={statusText}
             >
@@ -325,12 +361,23 @@ export default function AppShell({ sync, children }) {
 
           <div className="desktop-topbar-right">
             <span
+              className={`status-chip ${browserOnline ? 'status-online-light' : 'status-offline-light'}`}
+              title={browserOnline ? 'Browser is online' : 'Browser is offline'}
+              data-browser-online={String(browserOnline)}
+            >
+              <span className="status-dot" />
+              <span>{browserOnline ? 'Browser Online' : 'Browser Offline'}</span>
+            </span>
+
+            <span
               className={`status-chip ${
-                statusKind === 'offline'
+                statusKind === 'offline' || statusKind === 'pending'
                   ? 'status-offline-light'
                   : statusKind === 'error'
                     ? 'status-error-light'
-                    : 'status-online-light'
+                    : statusKind === 'signed_out'
+                      ? 'status-signed-out-light'
+                      : 'status-online-light'
               }`}
               data-status={statusKind}
             >
@@ -503,19 +550,15 @@ export default function AppShell({ sync, children }) {
 
               <div className="drawer-profile-footer">
                 <Link to="/settings" className="drawer-profile-link">
-                  <span className="sidebar-profile-avatar" aria-hidden={!shopLogoSrc}>
-                    {shopLogoSrc ? (
-                      <img
-                        src={shopLogoSrc}
-                        alt={shopDisplayName}
-                        className="sidebar-profile-img"
-                        onError={() => setLogoError(true)}
-                      />
-                    ) : hasNamedShop && shopInitials ? (
-                      shopInitials
-                    ) : (
-                      <NavIcon name="store" size={17} />
-                    )}
+                  <span className="sidebar-profile-avatar owner-avatar-circle" aria-hidden={!sidebarAvatarSrc}>
+                    <img
+                      src={sidebarAvatarSrc}
+                      alt={shopOwnerText || shopDisplayName}
+                      className="sidebar-profile-img owner-avatar-img"
+                      onError={() => {
+                        if (!ownerPhoto) setLogoError(true);
+                      }}
+                    />
                   </span>
                   <span className="drawer-profile-meta">
                     <span className="drawer-profile-name">{shopDisplayName}</span>

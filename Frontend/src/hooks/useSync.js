@@ -8,9 +8,10 @@ import {
 } from '../sync/syncManager.js';
 import { getQueuedOps } from '../sync/syncQueue.js';
 import { getMeta } from '../database/localDatabase.js';
+import { isAuthError } from '../services/api.js';
 import { useOfflineControl } from '../context/OfflineContext.jsx';
 
-export default function useSync(storeId) {
+export default function useSync(storeId, isAuthenticated = true) {
   const { isOffline, browserOnline, forceOffline, connectionState, setApiUnreachable } = useOfflineControl();
   const [pendingCount, setPendingCount] = useState(0);
   const [conflicts, setConflicts] = useState([]);
@@ -18,7 +19,7 @@ export default function useSync(storeId) {
   const [lastSyncTs, setLastSyncTs] = useState('');
   const [syncNotice, setSyncNotice] = useState(null); // { key, vars }
   const [syncErrorNotice, setSyncErrorNotice] = useState(null); // { key, vars }
-  const [syncState, setSyncState] = useState('idle'); // 'idle' | 'saved_device' | 'waiting' | 'syncing' | 'synced' | 'failed'
+  const [syncState, setSyncState] = useState('idle'); // 'idle' | 'saved_device' | 'waiting' | 'syncing' | 'synced' | 'failed' | 'auth_required'
   const [retryAttempt, setRetryAttempt] = useState(0);
   const retryTimerRef = useRef(null);
   const prevForceOfflineRef = useRef(forceOffline);
@@ -40,7 +41,7 @@ export default function useSync(storeId) {
       setPendingCount(ops.length);
       setConflicts(storedConflicts);
       setSyncState((prev) => {
-        if (prev === 'syncing' || prev === 'failed') return prev;
+        if (prev === 'syncing' || prev === 'failed' || prev === 'auth_required') return prev;
         if (ops.length > 0) return isOffline ? 'saved_device' : 'waiting';
         return prev === 'synced' ? 'synced' : 'idle';
       });
@@ -55,6 +56,12 @@ export default function useSync(storeId) {
 
   const syncNow = useCallback(async (activeStoreId = storeId, { fromRetry = false } = {}) => {
     if (!activeStoreId) return null;
+    if (!isAuthenticated) {
+      clearRetryTimer();
+      setSyncErrorNotice(null);
+      setSyncState(pendingCount > 0 ? 'auth_required' : 'idle');
+      return null;
+    }
     if (isOffline) {
       clearRetryTimer();
       setSyncErrorNotice(null);
@@ -89,7 +96,15 @@ export default function useSync(storeId) {
         setSyncNotice({ key: 'sync.upToDate', vars: {} });
       }
       return result;
-    } catch {
+    } catch (err) {
+      if (isAuthError(err)) {
+        // An unauthenticated 401/403 must never be presented as a backend outage.
+        setApiUnreachable(false);
+        setSyncState('auth_required');
+        setSyncErrorNotice(null);
+        await refreshStatus(activeStoreId);
+        return null;
+      }
       setApiUnreachable(true);
       setSyncState('failed');
       setSyncErrorNotice({ key: 'sync.errorApi', vars: {} });
@@ -106,7 +121,7 @@ export default function useSync(storeId) {
     } finally {
       setSyncing(false);
     }
-  }, [storeId, isOffline, browserOnline, forceOffline, pendingCount, refreshStatus, retryAttempt, setApiUnreachable]);
+  }, [storeId, isAuthenticated, isOffline, browserOnline, forceOffline, pendingCount, refreshStatus, retryAttempt, setApiUnreachable]);
 
   const dismissConflict = useCallback(async (clientOpId) => {
     if (!storeId) return;
@@ -126,14 +141,21 @@ export default function useSync(storeId) {
     return clearRetryTimer;
   }, [storeId, refreshStatus]);
 
-  // Auto-sync whenever connectionState transitions back to 'online' (browser reconnect, manual off, or server recovery)
+  useEffect(() => {
+    if (!isAuthenticated) {
+      clearRetryTimer();
+      setSyncErrorNotice(null);
+    }
+  }, [isAuthenticated]);
+
+  // Auto-sync whenever connectionState transitions back to 'online' AND user is authenticated
   useEffect(() => {
     const prevState = prevConnectionStateRef.current;
     prevConnectionStateRef.current = connectionState;
     const wasForcedOffline = prevForceOfflineRef.current;
     prevForceOfflineRef.current = forceOffline;
 
-    if (isOffline) {
+    if (isOffline || !isAuthenticated) {
       clearRetryTimer();
       setSyncErrorNotice(null);
       return;
@@ -145,16 +167,16 @@ export default function useSync(storeId) {
     ) {
       syncNow(storeId);
     }
-  }, [connectionState, forceOffline, isOffline, storeId, syncNow]);
+  }, [connectionState, forceOffline, isOffline, isAuthenticated, storeId, syncNow]);
 
   useEffect(() => {
-    if (!storeId) return undefined;
+    if (!storeId || !isAuthenticated) return undefined;
     const onOnline = () => {
       if (!forceOffline) syncNow(storeId);
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
-  }, [storeId, forceOffline, syncNow]);
+  }, [storeId, isAuthenticated, forceOffline, syncNow]);
 
   return {
     pendingCount,

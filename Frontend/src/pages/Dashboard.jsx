@@ -4,22 +4,27 @@ import useAuth from '../hooks/useAuth.js';
 import { useOfflineControl } from '../context/OfflineContext.jsx';
 import { useLanguage } from '../context/LanguageContext.jsx';
 import NavIcon from '../components/layout/NavIcons.jsx';
+import {
+  SalesOrdersChart,
+  StockDistributionChart,
+  ExpiryOverviewChart,
+  RepeatBuyerChart,
+} from '../components/dashboard/DashboardCharts.jsx';
 import { listProducts, listExpiringProducts } from '../services/productService.js';
 import { listOrders, listUdhaar } from '../services/orderService.js';
 import { fetchStoreProfile } from '../services/authService.js';
 import { getRetentionSummary } from '../services/customerService.js';
-import { resolveApiAssetUrl } from '../services/api.js';
+import { isAuthError } from '../services/api.js';
 import { getCacheItems, putCacheItems } from '../database/localDatabase.js';
 import { formatINR } from '../utils/formatCurrency.js';
 import { daysUntil, formatDisplayDate } from '../utils/dateUtils.js';
 
 export default function Dashboard({ sync }) {
-  const { storeId, storeProfile, setStoreProfile } = useAuth();
-  const { isOffline, forceOffline, setForceOffline, setApiUnreachable } = useOfflineControl();
+  const { user, storeId, storeProfile, setStoreProfile, isAuthenticated } = useAuth();
+  const { isOffline, browserOnline, forceOffline, setForceOffline, setApiUnreachable } = useOfflineControl();
   const { t } = useLanguage();
   const [loading, setLoading] = useState(true);
-  const [fetchState, setFetchState] = useState('ok'); // 'ok' | 'offline' | 'unreachable'
-  const [bannerImgFailed, setBannerImgFailed] = useState(false);
+  const [fetchState, setFetchState] = useState('ok'); // 'ok' | 'signed_out' | 'offline' | 'unreachable'
   const [data, setData] = useState({
     products: [],
     expiring: [],
@@ -32,6 +37,10 @@ export default function Dashboard({ sync }) {
       attributedOrderCount: 0,
       baselineOrderCount: 0,
       atRiskCount: 0,
+      repeatBuyerCount: 0,
+      totalCustomers: 0,
+      nudgesSent: 0,
+      conversionRatePct: 0,
       windowDays: 7,
     },
   });
@@ -73,7 +82,10 @@ export default function Dashboard({ sync }) {
         attributedOrderCount: 0,
         baselineOrderCount: activeCachedOrders.length,
         atRiskCount: 0,
+        repeatBuyerCount: 0,
         totalCustomers: 0,
+        nudgesSent: 0,
+        conversionRatePct: 0,
         windowDays: 7,
       },
     });
@@ -85,6 +97,14 @@ export default function Dashboard({ sync }) {
     if (isOffline) {
       await loadFromCache();
       setFetchState('offline');
+      setApiUnreachable(false);
+      setLoading(false);
+      return;
+    }
+
+    if (!isAuthenticated) {
+      await loadFromCache();
+      setFetchState('signed_out');
       setApiUnreachable(false);
       setLoading(false);
       return;
@@ -110,14 +130,20 @@ export default function Dashboard({ sync }) {
       setData({ products, expiring, orders, udhaar, retention });
       setFetchState('ok');
       setApiUnreachable(false);
-    } catch {
+    } catch (err) {
       await loadFromCache();
-      setFetchState('unreachable');
-      setApiUnreachable(true);
+      if (isAuthError(err)) {
+        // An unauthenticated 401/403 must never be displayed as a backend outage.
+        setFetchState('signed_out');
+        setApiUnreachable(false);
+      } else {
+        setFetchState('unreachable');
+        setApiUnreachable(true);
+      }
     } finally {
       setLoading(false);
     }
-  }, [storeId, isOffline, loadFromCache, setApiUnreachable, setStoreProfile]);
+  }, [storeId, isOffline, isAuthenticated, loadFromCache, setApiUnreachable, setStoreProfile]);
 
   useEffect(() => {
     loadDashboard();
@@ -131,9 +157,11 @@ export default function Dashboard({ sync }) {
     const bal = u.balanceAmount !== null && u.balanceAmount !== undefined ? Number(u.balanceAmount) : Number(u.amount || 0);
     return s + bal;
   }, 0);
-  const lowStockCount = data.products.filter(
-    (p) => Number(p.stockQty || 0) <= Number(p.lowStockThreshold ?? 5)
-  ).length;
+
+  const lowStockItems = data.products
+    .filter((p) => Number(p.stockQty || 0) <= Number(p.lowStockThreshold ?? 5))
+    .sort((a, b) => Number(a.stockQty || 0) - Number(b.stockQty || 0));
+
   const activeOrders = data.orders.filter(
     (o) => String(o?.orderStatus || '').toUpperCase() !== 'CANCELLED'
   );
@@ -152,36 +180,46 @@ export default function Dashboard({ sync }) {
     const st = String(o?.orderStatus || 'NEW').toUpperCase();
     return st !== 'COMPLETED' || o?.reconciliationStatus === 'PENDING_MANUAL';
   }).length;
-  const confirmedCollected = activeOrders
-    .filter((o) => o.reconciliationStatus === 'CONFIRMED')
-    .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+  const confirmedOrders = activeOrders.filter((o) => o.reconciliationStatus === 'CONFIRMED');
+  const pendingReconOrders = activeOrders.filter((o) => o.reconciliationStatus === 'PENDING_MANUAL');
+  const confirmedCollected = confirmedOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+
   const expiredOnlyCount = data.expiring.filter((i) => {
     const d = i.daysRemaining ?? daysUntil(i.expiryDate);
     return d !== null && d < 0;
   }).length;
   const upcomingExpiryCount = Math.max(0, data.expiring.length - expiredOnlyCount);
-  const attributed = Number(data.retention?.attributedRetainedRevenue || 0);
-  const baseline = Number(data.retention?.baselineRevenue || 0);
-  const windowDays = Number(data.retention?.windowDays || 7);
-  const revSum = attributed + baseline;
-  const attributedPct = revSum > 0 ? Math.round((attributed / revSum) * 100) : 0;
-  const totalRecords = data.products.length + data.orders.length + data.udhaar.length;
+
   const recentOrders = [...data.orders]
     .sort((a, b) => new Date(b.orderedAt || 0) - new Date(a.orderedAt || 0))
-    .slice(0, 5);
+    .slice(0, 6);
 
-  const syncStatusKey =
+  const syncStatusLabel =
     sync?.syncState === 'syncing'
-      ? 'sync.stateSyncing'
+      ? t('sync.stateSyncing')
       : sync?.syncState === 'failed'
-        ? 'sync.stateFailed'
-        : sync?.syncState === 'synced'
-          ? 'sync.stateSynced'
+        ? 'Synchronization failed'
+        : sync?.syncState === 'auth_required'
+          ? 'Sign in to sync'
           : sync?.pendingCount > 0
-            ? isOffline
-              ? 'sync.stateSavedDevice'
-              : 'sync.stateWaiting'
-            : null;
+            ? 'Synchronization pending'
+            : sync?.lastSyncTs
+              ? 'Up to date'
+              : 'Idle';
+
+  const connectionLabel = !browserOnline
+    ? 'Browser offline'
+    : forceOffline
+      ? 'Manual offline mode'
+      : fetchState === 'unreachable'
+        ? 'Backend unavailable'
+        : !isAuthenticated || fetchState === 'signed_out'
+          ? 'Online · Signed out'
+          : sync?.syncState === 'failed'
+            ? 'Sync failed'
+            : sync?.pendingCount > 0
+              ? `Sync pending (${sync.pendingCount})`
+              : 'Online & authenticated';
 
   const isEmptyOnline =
     !loading &&
@@ -190,95 +228,43 @@ export default function Dashboard({ sync }) {
     data.orders.length === 0 &&
     data.udhaar.length === 0;
 
-  const eyebrowText = [storeProfile?.name, storeProfile?.location]
-    .filter(Boolean)
-    .join(' · ') || `${t('brand.name')} — ${t('brand.tagline')}`;
-
-  const nextSteps = [
-    {
-      id: 'product',
-      label: t('dashboard.stepAddProduct'),
-      done: data.products.length > 0,
-      to: '/add-product',
-    },
-    {
-      id: 'upi',
-      label: t('dashboard.stepSetUpi'),
-      done: Boolean(storeProfile?.upiId),
-      to: '/store',
-    },
-    {
-      id: 'expiry',
-      label: t('dashboard.stepCheckExpiry'),
-      done: data.products.length > 0 && data.expiring.length === 0,
-      to: '/expiry',
-    },
-    {
-      id: 'retention',
-      label: t('dashboard.stepAddCustomer'),
-      done: Number(data.retention?.totalCustomers || 0) > 0,
-      to: '/repeat-customers',
-    },
-    {
-      id: 'storefront',
-      label: t('dashboard.stepOpenStorefront'),
-      done: Boolean(storeProfile?.name && data.products.some((p) => p.isPublished !== false)),
-      to: `/shop/${encodeURIComponent(storeId)}`,
-    },
-  ];
-
   const showUnreachableBanner =
-    fetchState === 'unreachable' || Boolean(sync?.syncErrorNotice);
-
-  useEffect(() => {
-    setBannerImgFailed(false);
-  }, [storeProfile?.logoUrl]);
+    fetchState === 'unreachable' || (isAuthenticated && Boolean(sync?.syncErrorNotice));
 
   const handleRetryAll = () => {
     loadDashboard();
-    if (!isOffline) sync?.syncNow(storeId);
+    if (!isOffline && isAuthenticated) sync?.syncNow(storeId);
   };
 
-  const uploadedShopPhoto = !bannerImgFailed ? resolveApiAssetUrl(storeProfile?.logoUrl || '') : '';
-  const heroPhotoSrc = uploadedShopPhoto || '/images/default-kirana-hero.jpg';
   const heroShopName = storeProfile?.name || t('brand.name');
   const heroShopLocation = storeProfile?.location || '';
-  const heroPhotoAlt = heroShopName
-    ? `${heroShopName} storefront`
-    : 'StoreSnap kirana storefront';
 
   return (
     <div className="page">
-      <section className="hero-wrap hero-unified" aria-label={heroShopName}>
+      {/* 1. Dark Navy Welcome Section with Live Store Snapshot */}
+      <section className="hero-wrap hero-dark-welcome" aria-label={heroShopName}>
         <div className="hero-unified-content">
-          <div className="hero-eyebrow-light">
+          <div className="hero-eyebrow-dark">
             <span className="hero-eyebrow-dot" aria-hidden="true" />
-            <span className="tabular-nums">
-              {heroShopName}
+            <span>
+              StoreSnap — Snap. Speak. Sell.
               {heroShopLocation ? ` · ${heroShopLocation}` : ''}
             </span>
-            {sync?.pendingCount > 0 && (
-              <span className="pill pill-amber tabular-nums">
-                {sync.pendingCount} pending sync
-              </span>
-            )}
           </div>
 
-          <h1 className="hero-title-light">
-            {storeProfile?.name || t('dashboard.heroTitle')}
-          </h1>
-          <p className="hero-copy-light">{t('dashboard.heroCopy')}</p>
+          <h1 className="hero-title-dark">Daily store ledger &amp; expiry desk</h1>
+          <p className="hero-copy-dark">
+            Track shelf expiry with OCR and manual confirmation, queue stock and Udhaar changes offline, reconcile UPI references, and measure 7-day repeat-buyer retention.
+          </p>
 
           <div className="hero-meta-strip">
-            <span className="hero-meta-pill tabular-nums">
-              {t('dashboard.recordCount', { count: totalRecords })}
+            <span className="hero-meta-pill-dark tabular-nums">
+              {data.products.length} products
             </span>
-            {syncStatusKey && (
-              <span className="hero-meta-pill">{t(syncStatusKey)}</span>
-            )}
-            {heroShopLocation && (
-              <span className="hero-meta-pill">{heroShopLocation}</span>
-            )}
+            <span className="hero-meta-pill-dark tabular-nums">
+              {activeOrders.length} active orders
+            </span>
+            <span className="hero-meta-pill-dark">{syncStatusLabel}</span>
           </div>
 
           <div className="hero-actions spacer-sm">
@@ -286,54 +272,69 @@ export default function Dashboard({ sync }) {
               <NavIcon name="plus" size={16} />
               <span>{t('dashboard.ctaAddProduct')}</span>
             </Link>
-            <Link to="/scan" className="btn hero-outline-blue-btn">
+            <Link to="/scan" className="btn hero-dark-outline-btn">
               <NavIcon name="scan" size={16} />
               <span>{t('dashboard.ctaScan')}</span>
             </Link>
-            <Link to="/scan?mode=voice" className="btn hero-outline-blue-btn">
+            <Link to="/scan?mode=voice" className="btn hero-dark-outline-btn">
               <NavIcon name="mic" size={16} />
               <span>{t('dashboard.ctaVoiceEntry')}</span>
             </Link>
-            <button
-              type="button"
-              className="btn hero-sync-action-btn tabular-nums"
-              onClick={() => sync?.syncNow(storeId)}
-              disabled={sync?.syncing || isOffline}
-            >
-              <NavIcon name="sync" size={16} />
-              <span>
-                {sync?.syncing
-                  ? t('sync.stateSyncing')
-                  : sync?.pendingCount > 0
-                    ? `${t('dashboard.syncNow')} (${sync.pendingCount})`
-                    : t('dashboard.syncNow')}
-              </span>
-            </button>
+            {isAuthenticated && (
+              <button
+                type="button"
+                className="btn hero-dark-outline-btn tabular-nums"
+                onClick={() => sync?.syncNow(storeId)}
+                disabled={sync?.syncing || isOffline}
+              >
+                <NavIcon name="sync" size={16} />
+                <span>
+                  {sync?.syncing
+                    ? t('sync.stateSyncing')
+                    : sync?.pendingCount > 0
+                      ? `${t('dashboard.syncNow')} (${sync.pendingCount})`
+                      : t('dashboard.syncNow')}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
-        <aside className="hero-visual-panel" aria-label={heroPhotoAlt}>
-          <div className="hero-visual-frame">
-            <img
-              src={heroPhotoSrc}
-              alt={heroPhotoAlt}
-              className="hero-visual-img"
-              onError={() => {
-                if (uploadedShopPhoto) setBannerImgFailed(true);
-              }}
-            />
-          </div>
-          <div className="hero-visual-footer">
-            <div className="hero-visual-meta">
-              <span className="hero-visual-name">{heroShopName}</span>
-              <span className="hero-visual-loc">
-                {heroShopLocation || t('brand.tagline')}
+        <aside className="hero-snapshot-panel" aria-label="Live store status">
+          <div className="hero-snapshot-title">Live store status</div>
+          <div className="hero-snapshot-rows">
+            <div className="hero-snapshot-row">
+              <span className="hero-snapshot-key">Backend &amp; auth</span>
+              <span
+                className={`pill ${
+                  fetchState === 'unreachable' || sync?.syncState === 'failed'
+                    ? 'pill-red'
+                    : isOffline || fetchState === 'signed_out' || sync?.pendingCount > 0
+                      ? 'pill-amber'
+                      : 'pill-emerald'
+                }`}
+              >
+                {connectionLabel}
               </span>
             </div>
-            <Link to="/store" className="btn btn-outline btn-sm">
-              <NavIcon name="edit" size={14} />
-              <span>{uploadedShopPhoto ? 'Change photo' : 'Upload photo'}</span>
-            </Link>
+            <div className="hero-snapshot-row">
+              <span className="hero-snapshot-key">Browser</span>
+              <span className="hero-snapshot-val">
+                {browserOnline ? 'Online' : 'Offline'}
+              </span>
+            </div>
+            <div className="hero-snapshot-row">
+              <span className="hero-snapshot-key">Queued offline ops</span>
+              <span className="hero-snapshot-val tabular-nums">
+                {sync?.pendingCount || 0}
+              </span>
+            </div>
+            <div className="hero-snapshot-row">
+              <span className="hero-snapshot-key">Last sync</span>
+              <span className="hero-snapshot-val tabular-nums">
+                {sync?.lastSyncTs ? formatDisplayDate(sync.lastSyncTs) : t('dashboard.notSynced')}
+              </span>
+            </div>
           </div>
         </aside>
       </section>
@@ -342,12 +343,23 @@ export default function Dashboard({ sync }) {
         <div className="alert alert-success">{t(sync.syncNotice.key, sync.syncNotice.vars)}</div>
       )}
 
+      {fetchState === 'signed_out' && (
+        <div className="alert alert-info alert-with-action" role="status">
+          <span>
+            Online and connected to the StoreSnap API. Sign in to load your live shop records, orders, and Udhaar ledger.
+          </span>
+          <Link to="/login" className="btn btn-primary btn-sm">
+            {t('nav.login')}
+          </Link>
+        </div>
+      )}
+
       {fetchState === 'offline' && (
         <div className="alert alert-info alert-with-action">
           <span>
             {forceOffline
               ? 'Manual offline mode enabled: showing cached device data. Changes queue safely for sync.'
-              : totalRecords > 0
+              : data.products.length + data.orders.length + data.udhaar.length > 0
                 ? t('dashboard.offlineBrowserBanner')
                 : 'You are offline and no store data is cached on this device yet. Connect to load your store.'}
           </span>
@@ -387,7 +399,8 @@ export default function Dashboard({ sync }) {
       {loading ? (
         <div className="card loading-card">{t('dashboard.loading')}</div>
       ) : (
-        <>
+        <div className="dashboard-stack">
+          {/* 2. KPI Statistics Strip */}
           <div className="kpi-grid">
             <Link to="/orders" className="kpi-card">
               <div className="kpi-label">{t('kpi.todaySalesLabel')}</div>
@@ -425,233 +438,214 @@ export default function Dashboard({ sync }) {
                 {data.expiring.length}
               </div>
               <div className="kpi-meta tabular-nums">
-                {t('kpi.expiryBreakdown', {
-                  expired: expiredOnlyCount,
-                  upcoming: upcomingExpiryCount,
-                })}
+                {expiredOnlyCount} expired · {upcomingExpiryCount} soon · {lowStockItems.length} low stock
               </div>
             </Link>
           </div>
 
-          <div className="kpi-grid-secondary">
-            <Link to="/products" className="kpi-card">
-              <div className="kpi-label">{t('kpi.lowStockLabel')}</div>
-              <div className={`kpi-value tabular-nums ${lowStockCount ? 'kpi-value-amber' : ''}`}>
-                {lowStockCount}
-              </div>
-              <div className="kpi-meta">{t('kpi.lowStockMeta')}</div>
-            </Link>
+          {/* 3. Sales and Order Performance Chart */}
+          <SalesOrdersChart orders={data.orders} />
 
-            <Link to="/repeat-customers" className="kpi-card">
-              <div className="kpi-label">{t('kpi.repeatBuyersLabel')}</div>
-              <div className="kpi-value tabular-nums">{data.retention?.repeatBuyerCount || 0}</div>
-              <div className="kpi-meta tabular-nums">
-                {t('kpi.repeatBuyersMeta', { atRisk: data.retention?.atRiskCount || 0 })}
-              </div>
-            </Link>
-
-            <Link to="/repeat-customers" className="kpi-card">
-              <div className="kpi-label">{t('kpi.retainedLabel')}</div>
-              <div className="kpi-value kpi-value-emerald tabular-nums">{formatINR(attributed)}</div>
-              <div className="kpi-meta tabular-nums">
-                {t('kpi.retainedMeta', { count: data.retention?.atRiskCount || 0 })}
-              </div>
-            </Link>
+          {/* 4. Inventory and Expiry Overview Charts */}
+          <div className="dashboard-columns-even">
+            <StockDistributionChart products={data.products} />
+            <ExpiryOverviewChart products={data.products} />
           </div>
 
-          <div className="dashboard-columns">
-            <div className="dashboard-col">
-              <section className="card">
-                <div className="card-title-row">
-                  <h2 className="card-title">{t('attribution.title')}</h2>
-                  <span className="pill pill-amber tabular-nums">
-                    {t('attribution.window', { days: windowDays })}
-                  </span>
+          {/* 5. Low-Stock and Urgent Expiry Alerts */}
+          <div className="dashboard-columns-even">
+            <section className="card">
+              <div className="card-title-row">
+                <h2 className="card-title">{t('expiry.watchTitle')}</h2>
+                <Link to="/expiry" className="section-link">
+                  <span>{t('expiry.viewAll')}</span>
+                  <NavIcon name="chevronRight" size={14} />
+                </Link>
+              </div>
+              <p className="field-hint tabular-nums spacer-xs">
+                {expiredOnlyCount} expired · {upcomingExpiryCount} expiring in ≤ 14 days
+              </p>
+
+              {data.expiring.length === 0 ? (
+                <div className="empty-state spacer-xs">
+                  <strong>{t('expiry.emptyTitle')}</strong>
+                  {t('expiry.emptyCopy')}
                 </div>
-
-                <div className="revenue-bar" aria-label={t('attribution.title')}>
-                  <div
-                    className="revenue-bar-attributed"
-                    style={{ width: `${attributedPct}%` }}
-                  />
-                  <div
-                    className="revenue-bar-baseline"
-                    style={{ width: `${100 - attributedPct}%` }}
-                  />
-                </div>
-
-                <div className="attribution-legend">
-                  <div className="legend-item">
-                    <span className="legend-heading">
-                      <span className="legend-swatch legend-swatch-attributed" aria-hidden="true" />
-                      <span>{t('attribution.attributedLabel')}</span>
-                    </span>
-                    <span className="legend-amount tabular-nums">{formatINR(attributed)}</span>
-                    <span className="legend-sub tabular-nums">
-                      {attributedPct}% ·{' '}
-                      {t('attribution.ordersCount', {
-                        count: data.retention?.attributedOrderCount || 0,
-                      })}
-                    </span>
-                  </div>
-                  <div className="legend-item">
-                    <span className="legend-heading">
-                      <span className="legend-swatch legend-swatch-baseline" aria-hidden="true" />
-                      <span>{t('attribution.baselineLabel')}</span>
-                    </span>
-                    <span className="legend-amount tabular-nums">{formatINR(baseline)}</span>
-                    <span className="legend-sub tabular-nums">
-                      {100 - attributedPct}% ·{' '}
-                      {t('attribution.ordersCount', {
-                        count: data.retention?.baselineOrderCount ?? data.orders.length,
-                      })}
-                    </span>
-                  </div>
-                </div>
-
-                <p className="field-hint spacer-sm">
-                  {t('attribution.ruleNote', { days: windowDays })}
-                </p>
-              </section>
-
-              <section className="card">
-                <h2 className="card-title">{t('quick.title')}</h2>
-                <div className="quick-grid spacer-sm">
-                  <Link to="/add-product" className="quick-tile">
-                    <NavIcon name="plus" size={18} />
-                    <span>{t('quick.addStock')}</span>
-                  </Link>
-                  <Link to="/orders" className="quick-tile">
-                    <NavIcon name="orders" size={18} />
-                    <span>{t('quick.newOrder')}</span>
-                  </Link>
-                  <Link to="/expiry" className="quick-tile">
-                    <NavIcon name="expiry" size={18} />
-                    <span>{t('quick.expiryList')}</span>
-                  </Link>
-                  <Link to="/store" className="quick-tile">
-                    <NavIcon name="store" size={18} />
-                    <span>{t('quick.myStore')}</span>
-                  </Link>
-                  <Link to="/settings" className="quick-tile tabular-nums">
-                    <NavIcon name="sync" size={18} />
-                    <span>{t('quick.sync', { count: sync?.pendingCount || 0 })}</span>
-                  </Link>
-                  <Link to="/login" className="quick-tile">
-                    <NavIcon name="user" size={18} />
-                    <span>{t('quick.account')}</span>
-                  </Link>
-                </div>
-              </section>
-            </div>
-
-            <div className="dashboard-col">
-              <section className="card">
-                <div className="card-title-row">
-                  <h2 className="card-title">{t('expiry.watchTitle')}</h2>
-                  <Link to="/expiry" className="section-link">
-                    <span>{t('expiry.viewAll')}</span>
-                    <NavIcon name="chevronRight" size={14} />
-                  </Link>
-                </div>
-
-                {data.expiring.length === 0 ? (
-                  <div className="empty-state">
-                    <strong>{t('expiry.emptyTitle')}</strong>
-                    {t('expiry.emptyCopy')}
-                  </div>
-                ) : (
-                  <div className="list-stack">
-                    {data.expiring.slice(0, 5).map((item) => {
-                      const days = item.daysRemaining ?? daysUntil(item.expiryDate);
-                      return (
-                        <div key={item.productId} className="item-card">
-                          <div className="item-top">
-                            <div>
-                              <div className="item-name">{item.name}</div>
-                              <div className="item-meta tabular-nums">
-                                {t('expiry.metaRow', {
-                                  date: formatDisplayDate(item.expiryDate),
-                                  qty: item.stockQty,
-                                })}
-                              </div>
+              ) : (
+                <div className="list-stack spacer-xs">
+                  {data.expiring.slice(0, 5).map((item) => {
+                    const days = item.daysRemaining ?? daysUntil(item.expiryDate);
+                    return (
+                      <div key={item.productId} className="item-card">
+                        <div className="item-top">
+                          <div>
+                            <div className="item-name">{item.name}</div>
+                            <div className="item-meta tabular-nums">
+                              {t('expiry.metaRow', {
+                                date: formatDisplayDate(item.expiryDate),
+                                qty: item.stockQty,
+                              })}
                             </div>
-                            <span className={`pill tabular-nums ${days < 0 ? 'pill-red' : 'pill-amber'}`}>
-                              {formatLocalizedDays(days)}
-                            </span>
                           </div>
+                          <span className={`pill tabular-nums ${days < 0 ? 'pill-red' : 'pill-amber'}`}>
+                            {formatLocalizedDays(days)}
+                          </span>
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-
-              <section className="card">
-                <div className="card-title-row">
-                  <h2 className="card-title">{t('dashboard.recentOrdersTitle')}</h2>
-                  <Link to="/orders" className="section-link">
-                    <span>{t('expiry.viewAll')}</span>
-                    <NavIcon name="chevronRight" size={14} />
-                  </Link>
-                </div>
-
-                {recentOrders.length === 0 ? (
-                  <div className="empty-state">
-                    <strong>{t('dashboard.recentOrdersEmpty')}</strong>
-                    {t('orders.emptyCopy')}
-                  </div>
-                ) : (
-                  <div>
-                    {recentOrders.map((ord) => (
-                      <div key={ord.orderId} className="recent-order-row">
-                        <div>
-                          <div className="item-name">{ord.customerName || ord.customerId}</div>
-                          <div className="item-meta">
-                            {formatDisplayDate(ord.orderedAt)} · {ord.orderId}
-                            {ord.orderStatus ? ` · ${t(`orders.status.${ord.orderStatus}`)}` : ''}
-                          </div>
-                        </div>
-                        <div className="item-price tabular-nums">{formatINR(ord.totalAmount)}</div>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              <section className="card">
-                <h2 className="card-title">{t('dashboard.nextStepsTitle')}</h2>
-                <ul className="next-steps-list">
-                  {nextSteps.map((step) => (
-                    <li
-                      key={step.id}
-                      className={`next-step-item ${step.done ? 'is-done' : ''}`}
-                    >
-                      <span className="next-step-left">
-                        <span className="next-step-dot" aria-hidden="true">
-                          {step.done && <NavIcon name="check" size={14} />}
-                        </span>
-                        <span>{step.label}</span>
-                      </span>
-                      <Link to={step.to} className="btn btn-outline btn-sm">
-                        <NavIcon name="arrowRight" size={14} />
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-
-              <section className="card card-amber">
-                <div className="card-title-row">
-                  <h2 className="card-title">{t('sync.cardTitle')}</h2>
+                    );
+                  })}
                 </div>
-                <p className="muted-note tabular-nums">
-                  {t('sync.cardNote', { count: sync?.pendingCount || 0 })}
-                </p>
-              </section>
-            </div>
+              )}
+            </section>
+
+            <section className="card">
+              <div className="card-title-row">
+                <h2 className="card-title">Low-stock alerts</h2>
+                <Link to="/products" className="section-link">
+                  <span>{t('expiry.viewAll')}</span>
+                  <NavIcon name="chevronRight" size={14} />
+                </Link>
+              </div>
+              <p className="field-hint tabular-nums spacer-xs">
+                {lowStockItems.length} {lowStockItems.length === 1 ? 'SKU' : 'SKUs'} at or below alert threshold
+              </p>
+
+              {lowStockItems.length === 0 ? (
+                <div className="empty-state spacer-xs">
+                  <strong>All products are sufficiently stocked</strong>
+                  Items reaching their low-stock threshold will appear here.
+                </div>
+              ) : (
+                <div className="list-stack spacer-xs">
+                  {lowStockItems.slice(0, 5).map((item) => {
+                    const qty = Number(item.stockQty || 0);
+                    return (
+                      <div key={item.productId} className="item-card">
+                        <div className="item-top">
+                          <div>
+                            <div className="item-name">{item.name}</div>
+                            <div className="item-meta tabular-nums">
+                              {item.category || 'Groceries'} · Alert at {item.lowStockThreshold ?? 5}
+                            </div>
+                          </div>
+                          <span className={`pill tabular-nums ${qty === 0 ? 'pill-red' : 'pill-amber'}`}>
+                            {qty === 0 ? 'Out of stock' : `${qty} left`}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           </div>
-        </>
+
+          {/* 6. Recent Orders & 7. Repeat Buyer Retention Analytics */}
+          <div className="dashboard-columns-even">
+            <section className="card">
+              <div className="card-title-row">
+                <h2 className="card-title">{t('dashboard.recentOrdersTitle')}</h2>
+                <Link to="/orders" className="section-link">
+                  <span>{t('expiry.viewAll')}</span>
+                  <NavIcon name="chevronRight" size={14} />
+                </Link>
+              </div>
+
+              {recentOrders.length === 0 ? (
+                <div className="empty-state spacer-xs">
+                  <strong>{t('dashboard.recentOrdersEmpty')}</strong>
+                  {t('orders.emptyCopy')}
+                </div>
+              ) : (
+                <div className="recent-orders-wrap spacer-xs">
+                  {recentOrders.map((ord) => (
+                    <div key={ord.orderId} className="recent-order-row">
+                      <div className="recent-order-main">
+                        <div className="item-name">{ord.customerName || ord.customerId}</div>
+                        <div className="item-meta tabular-nums">
+                          {formatDisplayDate(ord.orderedAt)} · {ord.orderId}
+                          {ord.orderStatus ? ` · ${t(`orders.status.${ord.orderStatus}`)}` : ''}
+                        </div>
+                      </div>
+                      <div className="item-price tabular-nums">{formatINR(ord.totalAmount)}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="card">
+              <div className="card-title-row">
+                <h2 className="card-title">Repeat buyers &amp; retention</h2>
+                <Link to="/repeat-customers" className="section-link">
+                  <span>{t('expiry.viewAll')}</span>
+                  <NavIcon name="chevronRight" size={14} />
+                </Link>
+              </div>
+              <div className="spacer-xs">
+                <RepeatBuyerChart retention={data.retention} />
+              </div>
+            </section>
+          </div>
+
+          {/* 8. Offline Synchronization and Payment Reconciliation Summary */}
+          <section className="card card-amber">
+            <div className="card-title-row">
+              <div>
+                <h2 className="card-title">{t('sync.cardTitle')}</h2>
+                <p className="field-hint">
+                  Assisted UPI reconciliation and offline-safe operation queue status.
+                </p>
+              </div>
+              <div className="btn-row">
+                {isAuthenticated && (
+                  <button
+                    type="button"
+                    className="btn btn-dark btn-sm"
+                    onClick={() => sync?.syncNow(storeId)}
+                    disabled={sync?.syncing || isOffline}
+                  >
+                    {sync?.syncing ? t('sync.stateSyncing') : t('dashboard.syncNow')}
+                  </button>
+                )}
+                <Link to="/settings" className="btn btn-outline btn-sm">
+                  {t('dashboard.openSettings')}
+                </Link>
+              </div>
+            </div>
+
+            <div className="sync-recon-grid spacer-sm">
+              <div className="sync-recon-stat">
+                <span className="sync-recon-label">Connection</span>
+                <strong className="sync-recon-value">{connectionLabel}</strong>
+              </div>
+              <div className="sync-recon-stat">
+                <span className="sync-recon-label">Pending offline ops</span>
+                <strong className="sync-recon-value tabular-nums">{sync?.pendingCount || 0}</strong>
+              </div>
+              <div className="sync-recon-stat">
+                <span className="sync-recon-label">Sync conflicts</span>
+                <strong className="sync-recon-value tabular-nums">{sync?.conflicts?.length || 0}</strong>
+              </div>
+              <div className="sync-recon-stat">
+                <span className="sync-recon-label">Payments confirmed</span>
+                <strong className="sync-recon-value tabular-nums">
+                  {confirmedOrders.length} ({formatINR(confirmedCollected)})
+                </strong>
+              </div>
+              <div className="sync-recon-stat">
+                <span className="sync-recon-label">Pending reconciliation</span>
+                <strong className="sync-recon-value tabular-nums">{pendingReconOrders.length} orders</strong>
+              </div>
+              <div className="sync-recon-stat">
+                <span className="sync-recon-label">Last sync</span>
+                <strong className="sync-recon-value tabular-nums">
+                  {sync?.lastSyncTs ? formatDisplayDate(sync.lastSyncTs) : t('dashboard.notSynced')}
+                </strong>
+              </div>
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );

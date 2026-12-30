@@ -5,6 +5,7 @@ import { useLanguage } from '../context/LanguageContext.jsx';
 import { listOrders, createOrder, reconcileOrderUpi, updateOrderStatus } from '../services/orderService.js';
 import { listCustomers } from '../services/customerService.js';
 import { listProducts } from '../services/productService.js';
+import { isAuthError } from '../services/api.js';
 import { getCacheItems, replaceCacheItems, upsertCacheItem } from '../database/localDatabase.js';
 import { enqueueSyncOp } from '../sync/syncQueue.js';
 import { formatINR } from '../utils/formatCurrency.js';
@@ -80,7 +81,7 @@ export default function Orders({ sync }) {
       ]).catch(() => {});
       setFetchState('ok');
       setApiUnreachable(false);
-    } catch {
+    } catch (err) {
       const [cOrd, cCust, cProd] = await Promise.all([
         getCacheItems('orders_cache', storeId).catch(() => []),
         getCacheItems('customers_cache', storeId).catch(() => []),
@@ -91,9 +92,15 @@ export default function Orders({ sync }) {
       setProducts(cProd);
       setCustomerId((prev) => prev || cCust[0]?.customerId || '');
       setSelectedProductId((prev) => prev || cProd[0]?.productId || '');
-      setFetchState('unreachable');
-      setApiUnreachable(true);
-      setError(t('dashboard.apiUnreachableBanner'));
+      if (isAuthError(err)) {
+        setFetchState('signed_out');
+        setApiUnreachable(false);
+        setError('Please sign in to view and manage live orders.');
+      } else {
+        setFetchState('unreachable');
+        setApiUnreachable(true);
+        setError(t('dashboard.apiUnreachableBanner'));
+      }
     } finally {
       setLoading(false);
     }
@@ -121,7 +128,11 @@ export default function Orders({ sync }) {
     setMessage('');
 
     if (!customerId || !selectedProduct) return setError(t('orders.errSelectBoth'));
-    const count = Math.max(1, Number(qty || 1));
+    const count = Number(qty);
+    if (!Number.isFinite(count) || count <= 0) return setError('Order quantity must be greater than zero.');
+    if (paymentMode === 'UPI_ASSISTED' && upiRef.trim() && !/^[A-Za-z0-9\-_]{6,40}$/.test(upiRef.trim())) {
+      return setError('UPI reference / UTR must be 6–40 alphanumeric characters.');
+    }
 
     const payload = {
       orderId: `ord_${Date.now().toString(36)}`,
@@ -162,7 +173,7 @@ export default function Orders({ sync }) {
       setMessage(`${created.orderId} (${formatINR(created.totalAmount)})`);
       loadData();
     } catch (err) {
-      if (err.status === 409) {
+      if (err?.status >= 400 && err?.status < 500) {
         setError(err.message);
         return;
       }

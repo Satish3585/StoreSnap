@@ -1,7 +1,21 @@
+export const PRODUCTION_API_BASE_URL = 'https://storesnap.onrender.com/api';
+
 export function getApiBaseUrl() {
   const stored = (localStorage.getItem('storesnap_api_base_url') || '').trim().replace(/\/+$/, '');
-  const fallback = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api').trim().replace(/\/+$/, '');
+  const envUrl = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  const fallback = envUrl || (import.meta.env.PROD ? PRODUCTION_API_BASE_URL : 'http://localhost:5000/api');
   return stored || fallback;
+}
+
+export function isAuthError(err) {
+  return err?.status === 401 || err?.status === 403 || err?.code === 'UNAUTHORIZED' || err?.code === 'FORBIDDEN';
+}
+
+export function isServerUnavailableError(err) {
+  if (!err) return false;
+  if (isAuthError(err)) return false;
+  if (err.status >= 400 && err.status < 500) return false;
+  return true;
 }
 
 export function resolveApiAssetUrl(assetPath) {

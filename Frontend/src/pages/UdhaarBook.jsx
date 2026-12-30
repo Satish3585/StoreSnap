@@ -5,6 +5,7 @@ import { useOfflineControl } from '../context/OfflineContext.jsx';
 import { useLanguage } from '../context/LanguageContext.jsx';
 import { listUdhaar, createUdhaar, addUdhaarPayment, settleUdhaar } from '../services/orderService.js';
 import { listCustomers } from '../services/customerService.js';
+import { isAuthError } from '../services/api.js';
 import { getCacheItems, replaceCacheItems, upsertCacheItem } from '../database/localDatabase.js';
 import { enqueueSyncOp } from '../sync/syncQueue.js';
 import { formatINR } from '../utils/formatCurrency.js';
@@ -53,6 +54,7 @@ export default function UdhaarBook({ sync }) {
   const [newAmount, setNewAmount] = useState('');
   const [newNote, setNewNote] = useState('');
   const [showAdd, setShowAdd] = useState(false);
+  const [submittingEntry, setSubmittingEntry] = useState(false);
 
   const [activeActionId, setActiveActionId] = useState('');
   const [actionMode, setActionMode] = useState('PARTIAL'); // 'PARTIAL' | 'SETTLE'
@@ -91,7 +93,7 @@ export default function UdhaarBook({ sync }) {
       ]).catch(() => {});
       setFetchState('ok');
       setApiUnreachable(false);
-    } catch {
+    } catch (err) {
       const [cachedUdhaar, cachedCust] = await Promise.all([
         getCacheItems('udhaar_cache', storeId).catch(() => []),
         getCacheItems('customers_cache', storeId).catch(() => []),
@@ -99,9 +101,15 @@ export default function UdhaarBook({ sync }) {
       setEntries(cachedUdhaar);
       setCustomers(cachedCust);
       setNewCustomerId((prev) => prev || cachedCust[0]?.customerId || '');
-      setFetchState('unreachable');
-      setApiUnreachable(true);
-      setError(t('dashboard.apiUnreachableBanner'));
+      if (isAuthError(err)) {
+        setFetchState('signed_out');
+        setApiUnreachable(false);
+        setError('Please sign in to view and manage the live Udhaar ledger.');
+      } else {
+        setFetchState('unreachable');
+        setApiUnreachable(true);
+        setError(t('dashboard.apiUnreachableBanner'));
+      }
     } finally {
       setLoading(false);
     }
@@ -144,12 +152,14 @@ export default function UdhaarBook({ sync }) {
 
   const handleAddEntry = async (e) => {
     e.preventDefault();
+    if (submittingEntry) return;
     setError('');
     setMessage('');
     const amt = Number(newAmount);
     if (!newCustomerId || !Number.isFinite(amt) || amt <= 0) {
       return setError(t('udhaar.errCustomerAmount'));
     }
+    setSubmittingEntry(true);
     const payload = {
       udhaarId: `udh_${Date.now().toString(36)}`,
       storeId,
@@ -182,6 +192,8 @@ export default function UdhaarBook({ sync }) {
       await enqueueSyncOp({ storeId, entity: 'udhaar', action: 'CREATE', payload });
       await sync?.refreshCount(storeId);
       setMessage(`${t('sync.stateSavedDevice')} — ${t('sync.stateWaiting')}`);
+    } finally {
+      setSubmittingEntry(false);
     }
   };
 

@@ -361,15 +361,6 @@ export default function AppShell({ sync, children }) {
 
           <div className="desktop-topbar-right">
             <span
-              className={`status-chip ${browserOnline ? 'status-online-light' : 'status-offline-light'}`}
-              title={browserOnline ? 'Browser is online' : 'Browser is offline'}
-              data-browser-online={String(browserOnline)}
-            >
-              <span className="status-dot" />
-              <span>{browserOnline ? 'Browser Online' : 'Browser Offline'}</span>
-            </span>
-
-            <span
               className={`status-chip ${
                 statusKind === 'offline' || statusKind === 'pending'
                   ? 'status-offline-light'
